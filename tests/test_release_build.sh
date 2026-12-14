@@ -10,6 +10,8 @@ fixture_version=$(cat "$project/VERSION")
 mkdir -p "$source/src" "$source/bin" "$source/lib" "$source/tests" "$source/scripts" "$source/docs"
 mkdir -p "$source/.githooks" "$source/docs/man" "$source/docs/images"
 mkdir -p "$source/tests/dev"
+printf '# advisory check fixture\n' > "$source/scripts/check_numeric_literals.py"
+printf '# advisory test fixture\n' > "$source/tests/dev/test_numeric_literals.py"
 printf '# maintainer CLI schema generator fixture\n' > "$source/scripts/cli_schema.py"
 printf '# maintainer README generator fixture\n' > "$source/scripts/readme_compatibility.py"
 printf '# maintainer README generator test fixture\n' > "$source/tests/dev/test_readme_compatibility.py"
@@ -69,7 +71,7 @@ grep -q '/.githooks/pre-commit$' "$work/names" || fail 'contributor hook omitted
 tar -tvzf "$work/dist/$asset" > "$work/modes"
 grep -Eq '^-rwxr-xr-x .*[/]\.githooks/pre-commit$' "$work/modes" || fail 'contributor hook is not executable'
 if grep -Eq '/build/|\.pyz$|\.pyc$|tm-core$' "$work/names"; then fail 'archive included compiler output or bytecode'; fi
-for approved in scripts/cli_schema.py scripts/readme_compatibility.py tests/dev/test_readme_compatibility.py; do
+for approved in scripts/check_numeric_literals.py tests/dev/test_numeric_literals.py scripts/cli_schema.py scripts/readme_compatibility.py tests/dev/test_readme_compatibility.py; do
     tar -xOzf "$work/dist/$asset" "termux-muscle-$fixture_version/$approved" > "$work/python-source"
     cmp "$work/python-source" "$source/$approved" || fail 'maintainer Python source omitted or changed'
 done

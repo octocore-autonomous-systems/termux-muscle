@@ -32,7 +32,7 @@ Use lowercase words separated by hyphens after one of these prefixes:
 
 One bug or coherent feature per PR is easier to review. Discuss a new runtime backend or a behavior change that affects existing installations before doing substantial work.
 
-Before adding a limit, exit status or buffer size, read [Numeric constants](docs/numeric-constants.md).
+Before adding a limit, exit status or buffer size, read [Numeric constants](docs/numeric-constants.md). Alongside the checks below, run the optional [numeric review](docs/numeric-constants.md#advisory-check) to see new C findings.
 
 ## C and header formatting
 
