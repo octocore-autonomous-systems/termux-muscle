@@ -54,3 +54,39 @@ one-object reads like `fread(&header, sizeof header, 1, file) != 1` and
 without PT_INTERP. Explain the contract in the assertion or a nearby comment.
 A boundary test should still fail if someone changes the production limit
 without reviewing the contract.
+
+## Advisory check
+
+Run from the repository root with Git and Python 3, after staging any new C files.
+
+```sh
+python3 -B scripts/check_numeric_literals.py --base origin/main
+python3 -B scripts/check_numeric_literals.py
+python3 -B tests/dev/test_numeric_literals.py
+```
+
+The first command compares tracked working files with a local Git revision.
+It prints a group if its occurrence count increased for that file, rule
+and value. A second use can expose a previously isolated bound. The second
+command prints the full inventory of hints. The third runs developer tests.
+Findings go to stdout and leave a successful exit status. Tool or Git errors
+can still fail. This check is optional and never runs during installation,
+`make check` or release validation.
+
+The check targets two patterns seen in review, including child exit 127
+and the ELF guard and array at 256. It looks in tracked C and header files
+for simple decimal returns and exit calls above 1 and repeated decimal
+bounds of at least 4. A bound group requires a simple array declaration
+and another declaration or comparison in the same file. It skips comparisons
+on argc lines. For each hint, read all listed lines. Name a status or
+derive a bound if the uses share a contract. Leave justified literals alone.
+For instance, the 256-byte URL buffer in acquisition has nothing to do with
+the ELF ceiling. To explain an intentional fixture result on the same line,
+write `return 69; /* numeric-ok: simulate missing PT_INTERP */`. This excludes
+the whole line. Keep unrelated expressions on their own lines.
+
+This is a line-based heuristic. It cannot establish that equal values have
+the same meaning. It can miss split expressions, later declarators, macros,
+nondecimal values, related but different sizes, cross-file dependencies and
+replacements that keep the same count. It does not scan scripts or embedded
+helpers. Review those manually using the same standard.
