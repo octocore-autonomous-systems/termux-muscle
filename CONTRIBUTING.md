@@ -32,6 +32,8 @@ Use lowercase words separated by hyphens after one of these prefixes:
 
 One bug or coherent feature per PR is easier to review. Discuss a new runtime backend or a behavior change that affects existing installations before doing substantial work.
 
+Before adding a limit, exit status or buffer size, read [Numeric constants](docs/numeric-constants.md).
+
 ## C and header formatting
 
 Use **clang-format 21** with the committed `.clang-format` for both `.c` and `.h` files. On Termux it is included in `pkg install clang`. Check `clang-format --version`; other major versions can produce different results. If needed, select a specific executable with `CLANG_FORMAT=clang-format-21 make check-format`.
