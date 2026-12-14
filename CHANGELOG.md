@@ -1,5 +1,14 @@
 # Changes
 
+## 0.24.1
+
+- Name the offline patchelf fixture's arguments and results. Report failing operations on stderr and test the parent's error handling.
+- Document numeric constants and add an optional C review command for contributors.
+- Add maintainer tooling for release preparation, evidence registration and prose checks.
+- Move the Claude Code pin to 2.1.347 and retain 2.1.329 in pin history. The musl pin and runtime behavior are unchanged.
+
+Fresh device and authenticated tool acceptance for this release is pending.
+
 ## 0.24.0
 
 - **New installations no longer break when Alpine rebuilds musl.** Termux Muscle takes the musl loader from Alpine Linux and checks it against a pinned SHA-256. Up to 0.23.0 the pin named the musl package file in Alpine's rolling repository (`v3.24/main/aarch64/musl-VERSION.apk`). Alpine replaces that file, and removes the old one, whenever it rebuilds musl; from that day a first installation, and any install, update or repair on a device without the file in its cache, stopped at `download_failed`. That happened to 0.22.0 after Alpine published 1.2.6-r3 on 2026-10-21, and 0.23.0 repaired it on 2026-11-13 only by moving the pin. The pin now names the root filesystem archive of a numbered Alpine release, `alpine-minirootfs-3.24.4-aarch64.tar.gz`, which Alpine publishes once and keeps. Its loader is byte for byte the one 0.23.0 pins, so `musl.loader_sha256` and `musl.native_loader_sha256` are unchanged; `musl.url` and `musl.sha256` move. Only `lib/ld-musl-aarch64.so.1` is taken from the archive, and an archive whose `lib` is a link is refused. The download grows from about 0.4 MB to about 4 MB.
