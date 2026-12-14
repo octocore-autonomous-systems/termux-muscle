@@ -8,7 +8,7 @@
 
 An independent community project from [Octocore Autonomous Systems](https://github.com/octocore-autonomous-systems) (OAS). **Not affiliated with, endorsed by, sponsored by, or authorized by Anthropic.** Claude and Claude Code are Anthropic products; your use of them remains subject to Anthropic's terms and account access.
 
-> **0.24.1** improves offline test diagnostics and contributor tools. Device and authenticated acceptance for Claude Code **2.1.347** is pending.
+> **0.24.1** improves offline test diagnostics and contributor tools. Claude Code **2.1.347** passed isolated lifecycle checks and an authenticated **Opus 5.5** Bash workflow on the native backend. PRoot startup also passed. See the [Samsung Galaxy S26 Ultra report](compatibility/galaxy-s26-ultra-0.24.1-20261214.md) for the tested configuration and limitations.
 
 [Install](#install) · [Commands](#everyday-use) · [Device matrix](docs/device-compatibility.md) · [Troubleshooting](docs/troubleshooting.md) · [Contribute](CONTRIBUTING.md)
 
@@ -172,7 +172,7 @@ Model minimums describe client requirements. The Termux Muscle minimum is derive
 
 Model requirements were documented on **2026-09-29** against [Anthropic's model configuration documentation](https://code.claude.com/docs/en/model-config). Availability depends on your account, provider and organization policy; a newer client does not grant model access.
 
-Model acceptance for **0.24.1** is pending; the tables do not assert verification for this release.
+**Opus 5.5** passed authenticated tool acceptance with Termux Muscle **0.24.1** and Claude Code **2.1.347** on **2026-12-14** ([scoped report](compatibility/galaxy-s26-ultra-0.24.1-20261214.md)). Other listed models are not verified by that report.
 
 Earlier measurements, including mixed Fable observations, retain their dated scope in the [device compatibility reports](docs/device-compatibility.md).
 
