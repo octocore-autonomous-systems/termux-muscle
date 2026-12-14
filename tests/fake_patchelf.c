@@ -9,32 +9,45 @@
 #include <stdio.h>
 #include <string.h>
 
+enum argument { OPERATION = 1, INTERPRETER, TARGET, ARGUMENT_COUNT };
+
+enum failure {
+    BAD_USAGE = 64,
+    BAD_INPUT = 65,
+    APPEND_FAILED = 66,
+    PROGRAM_HEADER_IO = 67,
+    CLOSE_FAILED = 68,
+    NO_INTERPRETER = 69,
+};
+
 int main(int argc, char **argv) {
-    if (argc != 4 || strcmp(argv[1], "--set-interpreter"))
-        return 64;
-    FILE *file = fopen(argv[3], "r+b");
+    if (argc != ARGUMENT_COUNT || strcmp(argv[OPERATION], "--set-interpreter"))
+        return BAD_USAGE;
+    const char *interpreter = argv[INTERPRETER];
+    const char *target = argv[TARGET];
+    FILE *file = fopen(target, "r+b");
     Elf64_Ehdr header;
     if (!file || fread(&header, sizeof header, 1, file) != 1 ||
         memcmp(header.e_ident, ELFMAG, SELFMAG))
-        return 65;
+        return BAD_INPUT;
     if (fseek(file, 0, SEEK_END))
-        return 66;
+        return APPEND_FAILED;
     long end = ftell(file);
-    size_t length = strlen(argv[2]) + 1;
-    if (end < 0 || fwrite(argv[2], length, 1, file) != 1)
-        return 66;
+    size_t length = strlen(interpreter) + 1;
+    if (end < 0 || fwrite(interpreter, length, 1, file) != 1)
+        return APPEND_FAILED;
     for (unsigned int i = 0; i < header.e_phnum; i++) {
         long position = (long)(header.e_phoff + i * sizeof(Elf64_Phdr));
         Elf64_Phdr program;
         if (fseek(file, position, SEEK_SET) || fread(&program, sizeof program, 1, file) != 1)
-            return 67;
+            return PROGRAM_HEADER_IO;
         if (program.p_type != PT_INTERP)
             continue;
         program.p_offset = (Elf64_Off)end;
         program.p_filesz = program.p_memsz = length;
         if (fseek(file, position, SEEK_SET) || fwrite(&program, sizeof program, 1, file) != 1)
-            return 67;
-        return fclose(file) ? 68 : 0;
+            return PROGRAM_HEADER_IO;
+        return fclose(file) ? CLOSE_FAILED : 0;
     }
-    return 69;
+    return NO_INTERPRETER;
 }

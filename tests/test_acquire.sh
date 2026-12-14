@@ -395,6 +395,34 @@ pass 'channel lookup and signed plans download only the registry record, manifes
 mkdir -- "$test_work/tool-bin" "$test_work/no-tools"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror "$test_root/tests/fake_patchelf.c" -o "$test_work/tool-bin/patchelf"
 with_patchelf() { PATH="$test_work/tool-bin:$PATH" "$@"; }
+
+# Exercise the helper's own protocol independently of the parent's error mapping.
+check_patch() {
+    local expected=$1 status=0
+    shift
+    "$test_work/tool-bin/patchelf" "$@" > "$test_work/patch.out" 2> "$test_work/patch.err" || status=$?
+    [[ $status == "$expected" ]] || fail "fake patchelf returned $status, expected $expected"
+    [[ ! -s $test_work/patch.out && ! -s $test_work/patch.err ]] || fail 'unexpected helper output'
+}
+target=$test_work/patch-target
+check_patch 64
+check_patch 64 --unknown /ld "$target"
+check_patch 64 --set-interpreter /ld "$target" extra
+check_patch 65 --set-interpreter /ld "$target"
+printf 'short' > "$target"
+check_patch 65 --set-interpreter /ld "$target"
+# A complete ELF64 header followed by too little data for a program header,
+# even after the helper appends the short, NUL-terminated interpreter.
+head -c 64 "$valid/original-claude" > "$target"
+check_patch 67 --set-interpreter /ld "$target"
+cp "$valid/original-loader" "$target"
+check_patch 69 --set-interpreter /ld "$target"
+cp "$valid/original-claude" "$target"
+check_patch 0 --set-interpreter /ld "$target"
+printf '/ld\0' > "$test_work/expected-path"
+tail -c 4 "$target" | cmp - "$test_work/expected-path"
+pass 'fake patchelf statuses 64, 65, 67, 69 and silent rewrite with terminated path'
+
 [[ $("$TM_CORE" json-get "$valid/plan.json" backend) == unmodified-musl-proot ]]
 "$TM_CORE" acquire-backend "$valid/plan.json" native > "$valid/native-plan.json"
 [[ $("$TM_CORE" json-get "$valid/native-plan.json" backend) == musl-native ]]
