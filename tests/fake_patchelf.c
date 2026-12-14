@@ -20,34 +20,45 @@ enum failure {
     NO_INTERPRETER = 69,
 };
 
+static int fail(enum failure status, const char *message) {
+    fprintf(stderr, "fake patchelf: %s\n", message);
+    return status;
+}
+
 int main(int argc, char **argv) {
     if (argc != ARGUMENT_COUNT || strcmp(argv[OPERATION], "--set-interpreter"))
-        return BAD_USAGE;
+        return fail(BAD_USAGE, "expected --set-interpreter PATH FILE");
     const char *interpreter = argv[INTERPRETER];
     const char *target = argv[TARGET];
     FILE *file = fopen(target, "r+b");
     Elf64_Ehdr header;
-    if (!file || fread(&header, sizeof header, 1, file) != 1 ||
-        memcmp(header.e_ident, ELFMAG, SELFMAG))
-        return BAD_INPUT;
+    if (!file)
+        return fail(BAD_INPUT, "cannot open target");
+    if (fread(&header, sizeof header, 1, file) != 1)
+        return fail(BAD_INPUT, ferror(file) ? "cannot read ELF header" : "truncated ELF header");
+    if (memcmp(header.e_ident, ELFMAG, SELFMAG))
+        return fail(BAD_INPUT, "invalid ELF magic");
     if (fseek(file, 0, SEEK_END))
-        return APPEND_FAILED;
+        return fail(APPEND_FAILED, "cannot seek to end of target");
     long end = ftell(file);
     size_t length = strlen(interpreter) + 1;
     if (end < 0 || fwrite(interpreter, length, 1, file) != 1)
-        return APPEND_FAILED;
+        return fail(APPEND_FAILED, "cannot append interpreter");
     for (unsigned int i = 0; i < header.e_phnum; i++) {
         long position = (long)(header.e_phoff + i * sizeof(Elf64_Phdr));
         Elf64_Phdr program;
-        if (fseek(file, position, SEEK_SET) || fread(&program, sizeof program, 1, file) != 1)
-            return PROGRAM_HEADER_IO;
+        if (fseek(file, position, SEEK_SET))
+            return fail(PROGRAM_HEADER_IO, "cannot seek to program header");
+        if (fread(&program, sizeof program, 1, file) != 1)
+            return fail(PROGRAM_HEADER_IO,
+                        ferror(file) ? "cannot read program header" : "truncated program header");
         if (program.p_type != PT_INTERP)
             continue;
         program.p_offset = (Elf64_Off)end;
         program.p_filesz = program.p_memsz = length;
         if (fseek(file, position, SEEK_SET) || fwrite(&program, sizeof program, 1, file) != 1)
-            return PROGRAM_HEADER_IO;
-        return fclose(file) ? CLOSE_FAILED : 0;
+            return fail(PROGRAM_HEADER_IO, "cannot update program header");
+        return fclose(file) ? fail(CLOSE_FAILED, "cannot close target") : 0;
     }
-    return NO_INTERPRETER;
+    return fail(NO_INTERPRETER, "missing PT_INTERP");
 }

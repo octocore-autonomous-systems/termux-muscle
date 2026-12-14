@@ -398,30 +398,38 @@ with_patchelf() { PATH="$test_work/tool-bin:$PATH" "$@"; }
 
 # Exercise the helper's own protocol independently of the parent's error mapping.
 check_patch() {
-    local expected=$1 status=0
-    shift
+    local expected=$1 message=$2 status=0
+    shift 2
     "$test_work/tool-bin/patchelf" "$@" > "$test_work/patch.out" 2> "$test_work/patch.err" || status=$?
     [[ $status == "$expected" ]] || fail "fake patchelf returned $status, expected $expected"
-    [[ ! -s $test_work/patch.out && ! -s $test_work/patch.err ]] || fail 'unexpected helper output'
+    [[ ! -s $test_work/patch.out ]] || fail 'unexpected helper stdout'
+    if [[ $expected == 0 ]]; then
+        [[ ! -s $test_work/patch.err ]] || fail 'unexpected helper stderr on success'
+    else
+        printf 'fake patchelf: %s\n' "$message" | cmp - "$test_work/patch.err"
+    fi
 }
 target=$test_work/patch-target
-check_patch 64
-check_patch 64 --unknown /ld "$target"
-check_patch 64 --set-interpreter /ld "$target" extra
-check_patch 65 --set-interpreter /ld "$target"
+check_patch 64 'expected --set-interpreter PATH FILE'
+check_patch 64 'expected --set-interpreter PATH FILE' --unknown /ld "$target"
+check_patch 64 'expected --set-interpreter PATH FILE' --set-interpreter /ld "$target" extra
+check_patch 65 'cannot open target' --set-interpreter /ld "$target"
 printf 'short' > "$target"
-check_patch 65 --set-interpreter /ld "$target"
+check_patch 65 'truncated ELF header' --set-interpreter /ld "$target"
+cp "$valid/original-claude" "$target"
+printf 'bad!' | dd of="$target" conv=notrunc 2>/dev/null
+check_patch 65 'invalid ELF magic' --set-interpreter /ld "$target"
 # A complete ELF64 header followed by too little data for a program header,
 # even after the helper appends the short, NUL-terminated interpreter.
 head -c 64 "$valid/original-claude" > "$target"
-check_patch 67 --set-interpreter /ld "$target"
+check_patch 67 'truncated program header' --set-interpreter /ld "$target"
 cp "$valid/original-loader" "$target"
-check_patch 69 --set-interpreter /ld "$target"
+check_patch 69 'missing PT_INTERP' --set-interpreter /ld "$target"
 cp "$valid/original-claude" "$target"
-check_patch 0 --set-interpreter /ld "$target"
+check_patch 0 '' --set-interpreter /ld "$target"
 printf '/ld\0' > "$test_work/expected-path"
 tail -c 4 "$target" | cmp - "$test_work/expected-path"
-pass 'fake patchelf statuses 64, 65, 67, 69 and silent rewrite with terminated path'
+pass 'fake patchelf diagnostics and statuses 64, 65, 67, 69 and silent rewrite with terminated path'
 
 [[ $("$TM_CORE" json-get "$valid/plan.json" backend) == unmodified-musl-proot ]]
 "$TM_CORE" acquire-backend "$valid/plan.json" native > "$valid/native-plan.json"
@@ -510,6 +518,18 @@ for case in missing failing idle; do
     must_fail "$expected" env PATH="$tools" "$TM_CORE" acquire-extract "$valid/native-plan.json" "$valid/npm.tgz" "$valid/musl.apk" "$valid/patchelf-$case"
     [[ ! -e "$valid/patchelf-$case/payload.json" ]]
 done
+# Replay every fixture failure at the process boundary. The parent's own
+# message must stay the same even when a tool writes to stderr.
+for status in 64 65 66 67 68 69; do
+    tools=$test_work/patchelf-failing
+    mkdir -- "$valid/exit-$status"
+    printf '#!%s\necho fixture >&2\nexit %s\n' "$(command -v bash)" "$status" > "$tools/patchelf"
+    must_fail native_failed env PATH="$tools" "$TM_CORE" acquire-extract "$valid/native-plan.json" \
+        "$valid/npm.tgz" "$valid/musl.apk" "$valid/exit-$status"
+    [[ $(<"$test_work/rejected.err") == $'fixture\n'"termux-muscle: native_failed: patchelf could not set the executable's loader path; the existing runtime was preserved." ]]
+    [[ ! -e "$valid/exit-$status/payload.json" ]]
+done
+pass 'patchelf statuses 64 through 69 retain stderr and the native_failed message'
 mkdir -- "$valid/spaced native"
 must_fail native_unsupported with_patchelf "$TM_CORE" acquire-extract "$valid/native-plan.json" "$valid/npm.tgz" "$valid/musl.apk" "$valid/spaced native"
 [[ ! -e "$valid/spaced native/payload.json" ]]
