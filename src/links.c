@@ -14,6 +14,9 @@
 #define LINK_BACKUP_MAX (512ULL * 1024ULL * 1024ULL)
 #define MANUAL_MAX (1024ULL * 1024ULL)
 
+/* Commands recorded in the ownership index. */
+#define LINK_ENTRIES_MAX 1024
+
 static bool exists(const char *path) {
     struct stat info;
     if (lstat(path, &info) == 0)
@@ -187,6 +190,8 @@ static char *manual_target_validate(const char *root) {
     struct stat info;
     if (lstat(current, &info) || !S_ISLNK(info.st_mode) || info.st_uid != getuid())
         tm_die("invalid_link_target", "The current tooling pointer is not an owned symlink.");
+    /* Scratch with room to spare over any tool ID (TM_ID_MAX_CHARS): a longer
+     * target is refused here, a malformed shorter one by tm_release_valid. */
     char id[128];
     ssize_t length = readlink(current, id, sizeof id - 1);
     if (length < 0 || (size_t)length >= sizeof id - 1)
@@ -272,7 +277,7 @@ static json_object *index_read(const char *root) {
     free(path);
     identity_check(root, data);
     json_object *entries = tm_json_field(data, "entries", json_type_object);
-    if (json_object_object_length(entries) > 1024)
+    if (json_object_object_length(entries) > LINK_ENTRIES_MAX)
         tm_die("invalid_state", "Command ownership index exceeds its supported limit.");
     json_object_object_foreach(entries, key, entry) {
         entry_validate(root, entry, key);

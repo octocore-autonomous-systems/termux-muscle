@@ -558,4 +558,23 @@ rm "$manual_path"
 [[ $("$core" links "$root" manual-status "$manual_path") == changed && $(sha256sum "$root/links.json") == "$before_status" ]] || fail 'status changed ownership metadata'
 pass 'read-only manual status distinguishes owned, changed, missing and unrelated entries'
 
+# The ownership index holds at most 1024 entries (written out here,
+# independently of src/links.c). The count is checked before any entry, so
+# 1024 malformed entries fail on their content and 1025 on the count.
+cp "$root/links.json" "$scratch/links-before.json"
+identity=$("$core" json-get "$root/installation.json" id)
+for n in 1024 1025; do
+    awk -v n="$n" -v id="$identity" 'BEGIN { printf "{\"schema\":1,\"installation_id\":\"%s\",\"entries\":{", id
+        for (i = 0; i < n; i++) printf "%s\"/limit/%d\":{}", i ? "," : "", i; print "}}" }' > "$root/links.json"
+    if "$core" links "$root" status > "$scratch/out" 2> "$scratch/error"; then fail "$n malformed entries accepted"; fi
+    if [[ $n == 1024 ]]; then
+        grep -Fq 'exceeds its supported limit' "$scratch/error" && fail '1024 entries refused by count'
+    else
+        grep -Fq ': invalid_state: Command ownership index exceeds its supported limit.' "$scratch/error" || { cat "$scratch/error" >&2; fail '1025 entries not refused by count'; }
+    fi
+done
+cp "$scratch/links-before.json" "$root/links.json"
+"$core" links "$root" status > /dev/null || fail 'restored index unreadable'
+pass 'the ownership index admits 1024 entries and refuses 1025 before reading them'
+
 printf 'PASS: %s launcher ownership behavior groups\n' "$count"
