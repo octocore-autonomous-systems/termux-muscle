@@ -354,9 +354,10 @@ say "alternate backend: $other_backend startup checks from the verified cache"
 alternate=$work/alternate.json
 if [[ -n $installed ]] && lifecycle update --offline --backend "$other_backend"; then
     lifecycle test --output "$alternate" || :
-    if [[ -s $alternate ]] && jq -e --arg b "$other_backend" '.claude_code.backend == $b and
-        ([.checks[] | select(.id == "runtime_integrity" or .id == "startup_version" or .id == "startup_help"
-            or .id == "startup_init" or .id == "namespace_shell") | .status] | length == 5 and all(. == "PASS"))' \
+    # The startup checks the other backend must pass, each exactly once.
+    startup_checks='["runtime_integrity","startup_version","startup_help","startup_init","namespace_shell"]'
+    if [[ -s $alternate ]] && jq -e --arg b "$other_backend" --argjson ids "$startup_checks" '.claude_code.backend == $b and
+        ([.checks[] | select(.id as $id | $ids | index($id)) | .status] | length == ($ids | length) and all(. == "PASS"))' \
         "$alternate" > /dev/null; then
         record alternate_backend PASS "${other_backend}_startup_verified"
     else

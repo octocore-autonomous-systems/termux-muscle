@@ -34,6 +34,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 NPM = "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64-musl"
+# A report's date is the YYYY-MM-DD part of its RFC 3339 generated_at.
+DATE_CHARS = len("YYYY-MM-DD")
+SHA256_HEX_CHARS = 64
+# Release prose cites a commit as Git abbreviates it (7 hex digits) or in full
+# (a 40-digit SHA-1 name), within CITATION_GAP characters after "commit".
+SHORT_COMMIT_CHARS = 7
+FULL_COMMIT_CHARS = 40
+CITATION_GAP = 40
+CITED_COMMIT = re.compile(
+    rf"commit[^`\n]{{0,{CITATION_GAP}}}`([0-9a-f]{{{SHORT_COMMIT_CHARS},{FULL_COMMIT_CHARS}}})`")
 ANTHROPIC = "https://downloads.claude.ai/claude-code-releases"
 # A maintainer reads two small JSON documents per pin move; a stalled server
 # should fail the command rather than hang it. urllib applies this to the
@@ -76,7 +86,7 @@ def claude_pin(version, integrity, binary_sha256):
         dist = fetch_json(f"{NPM}/{version}")["dist"]
         integrity = dist["integrity"]
         binary_sha256 = fetch_json(f"{ANTHROPIC}/{version}/manifest.json")["platforms"]["linux-arm64-musl"]["checksum"]
-    if not integrity.startswith("sha512-") or not re.fullmatch(r"[0-9a-f]{64}", binary_sha256):
+    if not integrity.startswith("sha512-") or not re.fullmatch(rf"[0-9a-f]{{{SHA256_HEX_CHARS}}}", binary_sha256):
         fail("the Claude Code integrity must be sha512-… and the binary SHA-256 64 hex digits")
     return OrderedDict([
         ("tarball", f"{NPM}/-/claude-code-linux-arm64-musl-{version}.tgz"),
@@ -217,7 +227,7 @@ def register(root, args):
     if report["source"].get("uncommitted_changes") is not False:
         fail("the report was not made from a clean commit")
     generated = report["generated_at"]
-    day = generated[:10]
+    day = generated[:DATE_CHARS]
     base = f"{args.device_slug or device_slug(report['environment'])}-{version}-{day.replace('-', '')}"
     target = root / "compatibility" / f"{base}.json"
     if target.exists():
@@ -237,7 +247,7 @@ def register(root, args):
     note = add_matrix_row(root, version, day, report, base)
     regenerate_readme(root)
     capture = report.get("authenticated_workflow", {}).get("capture", {})
-    print(f"Registered compatibility/{base}.json: {day}, source commit {report['source']['commit'][:7]}, "
+    print(f"Registered compatibility/{base}.json: {day}, source commit {report['source']['commit'][:SHORT_COMMIT_CHARS]}, "
           f"tool workflow {capture.get('elapsed_ms', 'not measured')} ms, "
           f"verified models {', '.join(manifest['models']['verified']) or 'none'}.")
     print(f"Write by hand, copying those values: compatibility/{base}.md, the CHANGELOG evidence paragraph, "
@@ -257,7 +267,7 @@ def check(root, _args):
     if not manifest.get("reports"):
         fail(f"{version} has no registered report yet")
     report = read_json(root / manifest["reports"][-1])
-    day = report["generated_at"][:10]
+    day = report["generated_at"][:DATE_CHARS]
     commit = report["source"]["commit"]
     elapsed = report.get("authenticated_workflow", {}).get("capture", {}).get("elapsed_ms")
     notes = root / "compatibility" / report["evidence_notes"]
@@ -288,13 +298,13 @@ def check(root, _args):
         for value in re.findall(r"(\S+) ms\b", text):
             if value.strip("*`") != str(elapsed):
                 problems.append(f"{name}: '{value} ms' differs from the measured {elapsed} ms")
-        for cited in re.findall(r"commit[^`\n]{0,40}`([0-9a-f]{7,40})`", text):
+        for cited in CITED_COMMIT.findall(text):
             if not commit.startswith(cited):
-                problems.append(f"{name}: commit {cited} is not the report's source commit {commit[:7]}")
+                problems.append(f"{name}: commit {cited} is not the report's source commit {commit[:SHORT_COMMIT_CHARS]}")
     if problems:
         print("\n".join(problems), file=sys.stderr)
         fail(f"{len(problems)} problem(s) in the release prose")
-    print(f"Release prose agrees with compatibility/{notes.stem}.json ({day}, {commit[:7]}, {elapsed} ms).")
+    print(f"Release prose agrees with compatibility/{notes.stem}.json ({day}, {commit[:SHORT_COMMIT_CHARS]}, {elapsed} ms).")
 
 
 def main(argv=None):

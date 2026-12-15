@@ -22,6 +22,9 @@ grep -q '^TracerPid:[[:space:]]*0$' /proc/self/status || { echo "run this in an 
 # report already_current. target_older (3) or a failure (1) stops the upgrade.
 self_update_installed=0
 self_update_already_current=2
+# doctor runs seven checks (src/report.c): runtime_integrity, startup_version,
+# startup_help, startup_init, namespace_shell, dns_configuration and command_links.
+doctor_checks=7
 mkdir -p "$OUT"
 TM=${XDG_DATA_HOME:-$HOME/.local/share}/termux-muscle
 
@@ -54,7 +57,7 @@ read -r X backend <<< "$(current)"
     { cat "$OUT/live-versions.txt" >&2; echo "device is not running Claude Code $X on the $default backend" >&2; exit 1; }
 termux-muscle doctor > "$OUT/live-device.json" 2>&1
 pass=$(grep -c '"status":"PASS"' "$OUT/live-device.json" || true); fail=$(grep -c '"status":"FAIL"' "$OUT/live-device.json" || true)
-[ "$pass" = 7 ] && [ "$fail" = 0 ] || { echo "doctor: $pass PASS, $fail FAIL (want 7 and 0)" >&2; exit 1; }
+[ "$pass" = "$doctor_checks" ] && [ "$fail" = 0 ] || { echo "doctor: $pass PASS, $fail FAIL (want $doctor_checks and 0)" >&2; exit 1; }
 termux-muscle versions --available --json > "$OUT/live-available.json"
 cat "$OUT/live-versions.txt"
-echo "LIVE UPGRADE PASS: Termux Muscle $P, Claude Code $X on the $default backend, doctor 7 PASS"
+echo "LIVE UPGRADE PASS: Termux Muscle $P, Claude Code $X on the $default backend, doctor $doctor_checks PASS"

@@ -188,6 +188,40 @@ class ReleaseEditsTest(unittest.TestCase):
         self.assertIn("does not match", run("register", str(path), root=self.root, check=False).stderr)
 
 
+def load_module():
+    sys.dont_write_bytecode = True  # a __pycache__ in scripts/ would break the release build
+    spec = importlib.util.spec_from_file_location("release_edits_widths", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class WidthTest(unittest.TestCase):
+    """The widths are written out here so that a changed constant fails."""
+
+    def setUp(self):
+        self.module = load_module()
+
+    def test_cited_commits(self):
+        cited = self.module.CITED_COMMIT.findall
+        self.assertEqual(cited("commit `abcdef1`"), ["abcdef1"])
+        self.assertEqual(cited("commit `abcdef`"), [])
+        self.assertEqual(cited("commit `" + "a" * 40 + "`"), ["a" * 40])
+        self.assertEqual(cited("commit `" + "a" * 41 + "`"), [])
+        self.assertEqual(cited("commit" + "x" * 40 + "`abcdef1`"), ["abcdef1"])
+        self.assertEqual(cited("commit" + "x" * 41 + "`abcdef1`"), [])
+        self.assertEqual(cited("commit\n`abcdef1`"), [])
+
+    def test_dates_and_digests(self):
+        self.assertEqual("2026-12-15T10:20:30Z"[:self.module.DATE_CHARS], "2026-12-15")
+        self.assertEqual(self.module.SHORT_COMMIT_CHARS, 7)
+        pin = self.module.claude_pin("9.9.9", INTEGRITY, "ab" * 32)
+        self.assertEqual(pin["binary_sha256"], "ab" * 32)
+        for digest in ("ab" * 31 + "a", "ab" * 32 + "a"):
+            with self.assertRaises(SystemExit), unittest.mock.patch("sys.stderr", io.StringIO()):
+                self.module.claude_pin("9.9.9", INTEGRITY, digest)
+
+
 class FetchTimeoutTest(unittest.TestCase):
     def test_fetch_gives_up_after_sixty_seconds(self):
         """The value is written out so that a changed FETCH_TIMEOUT_SECONDS fails here."""

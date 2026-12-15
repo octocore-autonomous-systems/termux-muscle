@@ -183,7 +183,8 @@ case $1 in
     versions)
         if [[ ${2:-} == --available ]]; then printf '{}\n'
         else printf 'Role     Claude Code  Backend  Verified by\nCurrent  2.1.270      native   signature\n'; fi ;;
-    doctor) for check in 1 2 3 4 5 6 7; do printf '{"check":%s,"status":"PASS"}\n' "$check"; done ;;
+    doctor) for ((check = 1; check <= ${TM_LIVE_PASSES:-7}; check++)); do printf '{"check":%s,"status":"PASS"}\n' "$check"; done
+        [[ -z ${TM_LIVE_FAILS:-} ]] || printf '{"check":8,"status":"FAIL"}\n' ;;
     *) exit 96 ;;
 esac
 SH
@@ -211,7 +212,12 @@ if grep -q '^TracerPid:[[:space:]]*0$' /proc/self/status; then
     done
     if live_upgrade '0 2' TM_LIVE_QUIET=2; then fail 'live upgrade accepted exit 2 without already_current'; fi
     grep -Fxq 'second self-update did not report already_current (exit 2)' "$scratch/error" || fail 'unlabelled exit 2 message'
-    pass 'live upgrade accepts installed or already current, then requires already_current'
+    # doctor must report exactly seven PASS and no FAIL.
+    for doctor in TM_LIVE_PASSES=6 TM_LIVE_PASSES=8 TM_LIVE_FAILS=1; do
+        if live_upgrade '0 2' "$doctor"; then fail "live upgrade accepted doctor with $doctor"; fi
+        grep -q '^doctor: .* (want 7 and 0)$' "$scratch/error" || fail "doctor with $doctor message"
+    done
+    pass 'live upgrade accepts installed or already current, then requires already_current and doctor 7 PASS'
 else
     printf 'SKIP publication gate: release_live_upgrade.sh refuses a traced shell\n'
 fi
