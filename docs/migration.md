@@ -42,8 +42,10 @@ explicit `--settings` inputs, other projects or historical session contents.
 ## Loader workarounds
 
 An old glibc/Bionic workaround may put `LD_PRELOAD` or `LD_LIBRARY_PATH` inside Claude's
-`settings.json` `env` object. The runtime launcher clears incompatible inherited loader
-variables, but settings can reintroduce them into Claude's subprocesses.
+`settings.json` `env` object. On the PRoot backend the runtime launcher clears inherited
+`LD_PRELOAD` and `LD_LIBRARY_PATH`. The native backend leaves them for the Android programs
+Claude Code runs, because its private loader reads other names. On either backend, settings
+can still set them for Claude's subprocesses.
 
 Review the user and ancestor-project settings locally. Remove only entries that belong to the
 obsolete workaround, preserving unrelated settings and hooks. An empty string is not reported

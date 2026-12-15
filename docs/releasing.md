@@ -31,10 +31,11 @@ release gate refuses a manifest whose history leaves any `docs/releases/X.Y.Z.md
 
 ## Build and verify
 
-Run the deterministic suite and then device acceptance using an isolated installation as described in [testing.md](testing.md):
+Run the deterministic suite and then device acceptance, which `scripts/maintainer_acceptance.sh` performs in an isolated installation as described in [testing.md](testing.md#maintainer-device-acceptance):
 
 ```sh
 make check
+bash scripts/maintainer_acceptance.sh --model claude-opus-5-5
 bash scripts/build_release.sh --output dist --release
 ```
 
@@ -59,11 +60,12 @@ Earlier scripts that wrote whole pin-only releases, prose included (`release_pre
 
 Use the reviewed source commit after both branch CI compiler jobs pass. Add reviewed human notes at `docs/releases/VERSION.md`; they are combined with the generated, verified metadata on the release page. Preserve mixed model results, failed features and untested workflows explicitly.
 
-Then push a matching annotated tag. For example, after device acceptance and the branch checks pass:
+Merge the release pull request into `main`; nothing is pushed to `main` directly. Then tag the merge commit with a matching annotated tag and push only the tag:
 
 ```sh
-git tag -a v0.1.0 -m "Release 0.1.0"
-git push origin main v0.1.0
+git fetch origin
+git tag -a vX.Y.Z -m "Release X.Y.Z" origin/main
+git push origin vX.Y.Z
 ```
 
 The tag starts a fresh GCC/Clang matrix. The `Publish verified tag` job depends on the entire matrix and receives release write permission only after its success condition is satisfied. `scripts/publish_release.sh` independently verifies that this exact workflow attempt has one completed successful GCC job and one completed successful Clang job for the checked-out commit. It rejects branch/manual/PR contexts, tag/version mismatches, changed checkouts, missing or failed jobs, and a remote tag that differs from the tested commit. It builds strict release assets from that checkout, verifies their checksums, rechecks the remote tag, and creates the release without overwriting existing releases or assets.

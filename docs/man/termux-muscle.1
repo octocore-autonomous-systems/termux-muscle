@@ -112,9 +112,11 @@ After activation, installation normally manages the Claude convenience entries,
 backing up an existing command before replacing it.
 .B \-\-no-link
 preserves those command entries for an isolated or custom installation.
-The legacy
+The installer and source bootstrap also accept the legacy
 .B \-\-link
-option explicitly requests the same default linking behavior.
+option, which requests the same default;
+.B install
+itself does not.
 See VERSION SELECTION for the shared install/update options.
 .TP
 .BR run " [\-\-] [" CLAUDE_ARGUMENTS "...]"
