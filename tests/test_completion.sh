@@ -71,6 +71,45 @@ complete_for test --model ''
 # helper, network, an installed Claude runtime, or Python at command runtime.
 help=$("$repo/bin/termux-muscle" self-update --help)
 [[ $help == *'--force'* && $help == *'--verbose'* && $help == *'--json'* ]] || fail 'help differs from completion options'
+# Help dimensions from scripts/cli_schema.py, written out here so that a changed
+# width or name field fails: every topic wraps within 78 columns, and in the
+# overview a summary starts in column 16 (two spaces, an 11-column name field
+# and two more spaces) and continues there.
+for topic in '' help install run update rollback repair versions doctor migration test link cleanup self-update uninstall; do
+    "$repo/bin/termux-muscle" help ${topic:+"$topic"} > "$scratch/help"
+    widest=$(awk '{ if (length > widest) widest = length } END { print widest + 0 }' "$scratch/help")
+    ((widest <= 78)) || fail "help ${topic:-overview} is $widest columns wide"
+done
+"$repo/bin/termux-muscle" help > "$scratch/overview"
+summaries=0 listing=false
+while IFS= read -r line; do
+    case $line in
+        'Claude Code:') listing=true; continue ;;
+        'Global options:') break ;;
+    esac
+    [[ $listing == true ]] || continue
+    case $line in
+        '  '[a-z]*)
+            name=${line:2:11}; name=${name%% *}
+            [[ ${line:0:15} == "  $(printf '%-11s' "$name")  " && ${line:15:1} != ' ' ]] ||
+                fail "overview summary for $name does not start in column 16: $line"
+            summaries=$((summaries + 1)) ;;
+        ' '*) [[ $line =~ ^\ {15}[^\ ] ]] || fail "overview continuation is not in column 16: $line" ;;
+    esac
+done < "$scratch/overview"
+((summaries == 14)) || fail "overview listed $summaries commands"
+grep -Fxq '  self-update  Upgrade Termux Muscle itself (not Claude Code)' "$scratch/overview" ||
+    fail 'the longest command name no longer fills its field'
+printf '%s\n' '  doctor       Check that the device, the claude launcher and the active' \
+    '               Claude Code release all work, without contacting Anthropic' > "$scratch/doctor"
+grep -A1 -- '^  doctor ' "$scratch/overview" | cmp -s - "$scratch/doctor" || fail 'overview summary wrapping changed'
+"$repo/bin/termux-muscle" help install > "$scratch/help"
+printf '%s\n' "Without --claude-version, the release named by Anthropic's latest channel is" \
+    'used (the project pin with --offline). stable names Anthropic'"'"'s delayed' > "$scratch/epilog"
+grep -A1 -- '^Without --claude-version' "$scratch/help" | cmp -s - "$scratch/epilog" || fail 'argparse help wrapping changed'
+# The self-update exit statuses are public (lib/tooling.sh); help repeats them.
+"$repo/bin/termux-muscle" help self-update | grep -Fxq '  0  installed    2  already current    3  target is older    1  failed' ||
+    fail 'self-update help lost its exit statuses'
 if "$repo/bin/termux-muscle" repair --claude-version latest > /dev/null 2> "$scratch/error"; then
     fail 'parser accepted an option absent from the repair schema'
 fi

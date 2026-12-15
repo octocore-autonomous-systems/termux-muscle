@@ -10,12 +10,21 @@ mkdir -p "$work/bin" "$work/remote" "$work/tmp space" "$work/com.termux/files/us
 ln -s "$bash_path" "$work/com.termux/files/usr/bin/bash"
 printf 'test cert\n' > "$work/com.termux/files/usr/etc/tls/cert.pem"
 export MOCK_WORK="$work"
-export MOCK_CMP
+export MOCK_CMP MOCK_STAT
 MOCK_CMP=$(command -v cmp)
+MOCK_STAT=$(command -v stat)
 mock_bin="$work/bin"
-for tool in bash grep awk mktemp rm sha256sum cmp cat mkdir cp chmod gzip tar sleep timeout; do
+for tool in bash grep awk mktemp rm sha256sum cmp cat mkdir cp chmod gzip tar sleep; do
     ln -s "$(command -v "$tool")" "$mock_bin/$tool"
 done
+# timeout(1) records its arguments, then runs the real one.
+{
+    printf '#!%s\n' "$bash_path"
+    # shellcheck disable=SC2016 # expanded by the wrapper, not here
+    printf '%s\n' 'printf "%s\n" "$*" >> "$MOCK_WORK/timeout.log"'
+    printf 'exec %q "$@"\n' "$(command -v timeout)"
+} > "$mock_bin/timeout"
+chmod +x "$mock_bin/timeout"
 printf '#!%s\n' "$bash_path" > "$work/mock"
 cat >> "$work/mock" <<'MOCK'
 set -eu
@@ -25,10 +34,15 @@ case "${0##*/}" in
     pkg-config)
         if [[ "${MOCK_MISSING_LIBS:-0}" == 1 && ! -f "$MOCK_WORK/pkg.log" ]]; then exit 1; fi;;
     curl)
-        output=; url=${!#}; printf '%s\n' "$url" >> "$MOCK_WORK/curl.log"
-        while (($#)); do if [[ "$1" == --output ]]; then output=$2; shift 2; else shift; fi; done
+        output=; maximum=; url=${!#}; printf '%s\n' "$url" >> "$MOCK_WORK/curl.log"
+        printf '%s\n' "$*" >> "$MOCK_WORK/curl-args.log"
+        while (($#)); do
+            case $1 in --output) output=$2; shift 2;; --max-filesize) maximum=$2; shift 2;; *) shift;; esac
+        done
         [[ "${MOCK_DOWNLOAD_FAIL:-0}" == 0 ]] || exit 22
         if [[ "${MOCK_WAIT:-0}" == 1 ]]; then touch_marker="$MOCK_WORK/curl.running"; printf 'running\n' > "$touch_marker"; sleep 30; fi
+        # Like curl, refuse a body larger than --max-filesize (exit 63).
+        if [[ -n $maximum ]] && (($("$MOCK_STAT" -c %s -- "$MOCK_WORK/remote/${url##*/}") > maximum)); then exit 63; fi
         cp -- "$MOCK_WORK/remote/${url##*/}" "$output";;
     pkg)
         printf '%s\n' "$*" > "$MOCK_WORK/pkg.log"
@@ -68,7 +82,7 @@ archive() {
     (cd "$work/remote" && sha256sum "$asset" > SHA256SUMS)
 }
 archive
-reset_logs() { rm -f "$work/cli.args" "$work/make.log" "$work/curl.log" "$work/pkg.log"; }
+reset_logs() { rm -f "$work/cli.args" "$work/make.log" "$work/curl.log" "$work/curl-args.log" "$work/timeout.log" "$work/pkg.log"; }
 run_install() {
     set +e
     env PATH="$mock_bin" PREFIX="$work/com.termux/files/usr" TMPDIR="$work/tmp space" PROOT_TMP_DIR= \
@@ -94,7 +108,63 @@ run_install
 [[ $status == 0 ]] || fail 'default installation failed'
 mapfile -d '' -t arguments < "$work/cli.args"
 [[ ${#arguments[@]} == 5 ]] || fail 'default installation unexpectedly opted out of linking'
+# Transfer and build limits, written out so that a changed installer value
+# fails here: 15 s to connect, 180 s per attempt, 2 retries within 240 s, a
+# 64 KiB checksum manifest and a 16 MiB source archive; 60 s for each archive
+# pass and 600 s for each build step, then SIGKILL after 5 s.
+transfer='--connect-timeout 15 --max-time 180 --retry 2 --retry-max-time 240 --max-filesize'
+mapfile -t requests < "$work/curl-args.log"
+[[ ${#requests[@]} == 2 &&
+   ${requests[0]} == "-q "*" $transfer 65536 --output $work/tmp space/"*"/SHA256SUMS https://github.com/octocore-autonomous-systems/termux-muscle/releases/download/v0.1.0/SHA256SUMS" &&
+   ${requests[1]} == "-q "*" $transfer 16777216 --output $work/tmp space/"*"/$asset https://github.com/octocore-autonomous-systems/termux-muscle/releases/download/v0.1.0/$asset" ]] ||
+    { printf '%s\n' "${requests[@]}" >&2; fail 'installer download arguments changed'; }
+sed -E -e 's/^(--kill-after=[0-9]+ [0-9]+ tar --[a-z]+) .*/\1/' \
+    -e 's/^(--kill-after=[0-9]+ [0-9]+ make) -C .*\/termux-muscle-0\.1\.0 ([a-z]+)$/\1 \2/' "$work/timeout.log" > "$work/limits"
+printf '%s\n' '--kill-after=5 60 tar --list' '--kill-after=5 60 tar --list' '--kill-after=5 60 tar --extract' \
+    '--kill-after=5 600 make all' '--kill-after=5 600 make check' | cmp -s - "$work/limits" ||
+    { cat "$work/timeout.log" >&2; fail 'archive or build time limits changed'; }
 clean; passed
+
+# Each byte cap admits exactly its size and refuses one byte more.
+pad_to() {
+    local missing=$(($2 - $(stat -c %s -- "$1")))
+    head -c "$missing" /dev/zero | tr '\0' '#' >> "$1"
+}
+printf '\n' >> "$work/remote/SHA256SUMS"
+pad_to "$work/remote/SHA256SUMS" 65536
+run_install
+[[ $status == 0 ]] || fail 'a 64 KiB checksum manifest was refused'
+clean; reset_logs
+printf '#' >> "$work/remote/SHA256SUMS"
+run_install
+[[ $status != 0 && ! -e "$work/make.log" ]] || fail 'a checksum manifest over 64 KiB was accepted'
+grep -q 'download failed' "$work/error" || fail 'oversized checksum manifest diagnostic'
+clean; passed; archive
+mv "$work/remote/$asset" "$work/remote/$asset.saved"
+for size in 16777216 16777217; do
+    truncate -s "$size" "$work/remote/$asset"
+    (cd "$work/remote" && sha256sum "$asset" > SHA256SUMS)
+    run_install
+    [[ $status != 0 && ! -e "$work/make.log" ]] || fail "a $size-byte junk archive was built"
+    if ((size == 16777216)); then
+        grep -q 'cannot list source archive' "$work/error" || fail 'a 16 MiB source archive was not downloaded'
+    else
+        grep -q 'download failed' "$work/error" || fail 'a source archive over 16 MiB was downloaded'
+    fi
+    rm -f -- "$work/remote/$asset"; clean; reset_logs
+done
+mv "$work/remote/$asset.saved" "$work/remote/$asset"; archive; passed
+# Unpacked file bytes: pad the fixture to exactly 64 MiB, then one byte more.
+unpacked=$(tar -tvzf "$work/remote/$asset" | awk '{ total += $3 } END { print total + 0 }')
+truncate -s "$((67108864 - unpacked))" "$fixture/src/padding.c"
+archive; run_install
+[[ $status == 0 ]] || fail 'source of exactly 64 MiB was refused'
+clean; reset_logs
+truncate -s "$((67108864 - unpacked + 1))" "$fixture/src/padding.c"
+archive; run_install
+[[ $status != 0 && ! -e "$work/make.log" ]] || fail 'source over 64 MiB was built'
+grep -q 'excessive size' "$work/error" || fail 'oversized source diagnostic'
+rm "$fixture/src/padding.c"; archive; clean; passed
 
 rm "$mock_bin/man"
 export MOCK_MISSING_MAN=1
@@ -133,6 +203,8 @@ clean; passed; archive
 export MOCK_DOWNLOAD_FAIL=1
 run_install
 [[ $status != 0 && ! -e "$work/make.log" ]] || fail 'download failure built source'
+# curl retries by itself; the installer does not repeat a failed download.
+[[ $(wc -l < "$work/curl-args.log") == 1 ]] || fail 'a failed download was repeated by the installer'
 unset MOCK_DOWNLOAD_FAIL
 clean; run_install
 [[ $status == 0 ]] || fail 'retry after download failure failed'

@@ -35,6 +35,10 @@ from pathlib import Path
 
 NPM = "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64-musl"
 ANTHROPIC = "https://downloads.claude.ai/claude-code-releases"
+# A maintainer reads two small JSON documents per pin move; a stalled server
+# should fail the command rather than hang it. urllib applies this to the
+# connection and to each blocking read, not to the whole transfer.
+FETCH_TIMEOUT_SECONDS = 60
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 SUPERSCRIPT = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
 FROM_SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
@@ -61,7 +65,7 @@ def replace_once(path, pattern, replacement, flags=0):
 
 
 def fetch_json(url):
-    with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310 (fixed https URLs)
+    with urllib.request.urlopen(url, timeout=FETCH_TIMEOUT_SECONDS) as response:  # noqa: S310 (fixed https URLs)
         return json.load(response)
 
 

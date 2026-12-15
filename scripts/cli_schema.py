@@ -18,15 +18,24 @@ import textwrap
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCHEMA = ROOT / "lib/cli_schema.sh"
 COMPLETION = ROOT / "docs/completions/termux-muscle.sh"
+# Every help text wraps at one width, leaving room on an 80-column terminal.
+HELP_WIDTH = 78
+# The overview lists each command as indent, name field, gap, summary. The name
+# field fits the longest command name, self-update; summary continuation lines
+# start in the summary column.
+OVERVIEW_INDENT = 2
+NAME_FIELD = 11
+NAME_GAP = 2
+SUMMARY_COLUMN = OVERVIEW_INDENT + NAME_FIELD + NAME_GAP
 # Generated help must not depend on the terminal: argparse otherwise sizes it
 # from COLUMNS, and Python 3.14 may add color when stdout is a terminal.
-FORMAT = {"formatter_class": functools.partial(argparse.HelpFormatter, width=78)}
+FORMAT = {"formatter_class": functools.partial(argparse.HelpFormatter, width=HELP_WIDTH)}
 if sys.version_info >= (3, 14):
     FORMAT["color"] = False
 
 
 # The overview groups commands by what they act on; argparse cannot group
-# subcommands, so it is rendered from this table with the same width.
+# subcommands, so it is rendered from this table with HELP_WIDTH.
 GROUPS = (
     ("Claude Code:", ("install", "run", "update", "rollback", "repair", "versions", "cleanup", "link")),
     ("Termux Muscle:", ("self-update", "uninstall", "help")),
@@ -93,10 +102,13 @@ def root_help() -> str:
         "Install, run and maintain Claude Code on Termux.",
     ]
     for title, names in GROUPS:
-        lines += ["", *textwrap.wrap(title, 78)]
+        lines += ["", *textwrap.wrap(title, HELP_WIDTH)]
         for name in names:
-            lines += textwrap.wrap(SUMMARIES[name], 78, initial_indent=f"  {name:<11}  ",
-                                   subsequent_indent=" " * 15)
+            if len(name) > NAME_FIELD:
+                raise ValueError(f"command name {name!r} is wider than NAME_FIELD ({NAME_FIELD})")
+            first = " " * OVERVIEW_INDENT + f"{name:<{NAME_FIELD}}" + " " * NAME_GAP
+            lines += textwrap.wrap(SUMMARIES[name], HELP_WIDTH, initial_indent=first,
+                                   subsequent_indent=" " * SUMMARY_COLUMN)
     return "\n".join(lines) + "\n\n" + ROOT_TAIL
 
 
@@ -112,7 +124,7 @@ def parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser
         summary = SUMMARIES[name] + "."
         style = dict(FORMAT)
         if raw:
-            style["formatter_class"] = functools.partial(argparse.RawDescriptionHelpFormatter, width=78)
+            style["formatter_class"] = functools.partial(argparse.RawDescriptionHelpFormatter, width=HELP_WIDTH)
         p = sub.add_parser(name, help=summary, description=summary, epilog=epilog,
                            allow_abbrev=False, add_help=name != "run", **style)
         if name != "run":
@@ -190,6 +202,10 @@ def generate_schema(root: argparse.ArgumentParser, commands: dict[str, argparse.
         label = shlex.quote(name)
         tag = "TM_SCHEMA_HELP_" + (name.upper().replace("-", "_") or "ROOT")
         text = root_help() if p is root else p.format_help().rstrip()
+        # Raw epilogs and the hand-aligned overview tail are not wrapped.
+        wide = [line for line in text.splitlines() if len(line) > HELP_WIDTH]
+        if wide:
+            raise ValueError(f"help for {name or 'termux-muscle'!r} is wider than {HELP_WIDTH} columns: {wide[0]!r}")
         lines += [f"        {label}) cat <<'{tag}'", text, tag, "            ;;" ]
     lines += ["        *) tm_error usage \"Unknown command: $1. Run termux-muscle --help.\" ;;", "    esac", "}", "", "tm_schema_validate() {", "    local command=$1; shift", "    while (($#)); do", "        case $command/$1 in"]
     for name, p in commands.items():

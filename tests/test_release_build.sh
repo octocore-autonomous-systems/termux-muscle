@@ -163,6 +163,27 @@ run_build
 rm "$source/src/line"$'\n'"break.c"
 passed
 
+# The build applies the size caps of the installer it packages: lowering either
+# cap in the fixture's install.sh below this small archive makes the build
+# refuse it, and a cap install.sh does not state is an error.
+cp "$source/install.sh" "$work/install.saved"
+for cap in source_archive_max_bytes source_unpacked_max_bytes; do
+    grep -Eq "^$cap=[0-9]+ # [0-9]+ MiB$" "$source/install.sh" || fail "install.sh does not state $cap"
+    sed -E -i "s/^$cap=[0-9]+/$cap=512/" "$source/install.sh"
+    run_build
+    [[ $status != 0 ]] || fail "build ignored the installer's $cap"
+    grep -q 'source archive exceeds bootstrap size limits' "$work/error" || fail "wrong diagnostic for $cap"
+    cp "$work/install.saved" "$source/install.sh"
+    sed -i "/^$cap=/d" "$source/install.sh"
+    run_build
+    [[ $status != 0 ]] || fail "build accepted an installer without $cap"
+    grep -q "install.sh does not state $cap once" "$work/error" || fail "wrong missing-cap diagnostic for $cap"
+    cp "$work/install.saved" "$source/install.sh"
+done
+run_build
+[[ $status == 0 ]] || fail 'build failed with the restored installer caps'
+passed
+
 printf 'outside sentinel\n' > "$work/sentinel"
 rm "$work/dist/$asset"
 ln -s "$work/sentinel" "$work/dist/$asset"

@@ -22,6 +22,16 @@ source_root=$(CDPATH='' cd -- "$source_root" && pwd)
 version=$(cat "$source_root/VERSION")
 [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || fail 'VERSION must be a semantic version'
 [[ $(awk -F'"' '/^VERSION="[^"]+"$/ {print $2}' "$source_root/install.sh") == "$version" ]] || fail 'installer VERSION does not match VERSION'
+# install.sh downloads and unpacks this archive on its own, so it owns the size
+# caps; read them from the installer being packaged rather than repeating them.
+bootstrap_cap() {
+    local value
+    value=$(sed -n "s/^$1=\([0-9][0-9]*\)\([[:space:]]*#.*\)\{0,1\}$/\1/p" "$source_root/install.sh")
+    [[ $value =~ ^[1-9][0-9]*$ ]] || fail "install.sh does not state $1 once as a decimal byte count"
+    printf '%s\n' "$value"
+}
+source_archive_max_bytes=$(bootstrap_cap source_archive_max_bytes)
+source_unpacked_max_bytes=$(bootstrap_cap source_unpacked_max_bytes)
 for file in Makefile LICENSE CREDITS.md compatibility.json bin/termux-muscle docs/man/termux-muscle.1; do
     [[ -s "$source_root/$file" && ! -L "$source_root/$file" ]] || fail "missing regular source: $file"
 done
@@ -79,7 +89,10 @@ done
 LC_ALL=C tar --sort=name --format=ustar --mtime=@0 --owner=0 --group=0 --numeric-owner \
     --mode=u=rwX,go=rX -C "$scratch" -cf "$scratch/source.tar" "$prefix"
 gzip -n -9 -c "$scratch/source.tar" > "$scratch/$asset"
-[[ $(wc -c < "$scratch/source.tar") -le 67108864 && $(wc -c < "$scratch/$asset") -le 16777216 ]] || fail 'source archive exceeds bootstrap size limits'
+# The tar stream (file bytes plus ustar headers and padding) exceeds the sum of
+# file sizes install.sh counts, so this check is the stricter of the two.
+[[ $(wc -c < "$scratch/source.tar") -le $source_unpacked_max_bytes &&
+   $(wc -c < "$scratch/$asset") -le $source_archive_max_bytes ]] || fail 'source archive exceeds bootstrap size limits'
 cp -- "$source_root/install.sh" "$scratch/install.sh"
 cp -- "$source_root/compatibility.json" "$scratch/compatibility.json"
 {
