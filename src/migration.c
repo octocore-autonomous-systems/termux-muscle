@@ -154,7 +154,7 @@ static void settings_file(const char *path, findings *found) {
             found->unreadable = true;
         else {
             const char *keys[] = {"LD_PRELOAD", "LD_LIBRARY_PATH"};
-            for (size_t i = 0; i < 2; i++) {
+            for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
                 json_object *value = NULL;
                 if (!json_object_object_get_ex(env, keys[i], &value))
                     continue;
@@ -182,7 +182,7 @@ static void settings_checks(json_object *checks, const char *config, const char 
     unsigned depth = 0;
     while (directory && depth++ < MIGRATION_ANCESTORS) {
         const char *names[] = {".claude/settings.json", ".claude/settings.local.json"};
-        for (size_t i = 0; i < 2; i++) {
+        for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
             char *path = tm_path(directory, names[i]);
             settings_file(path, &found);
             free(path);
@@ -250,7 +250,7 @@ static void metadata_paths(json_object *object, findings *found, unsigned depth)
 static void plugin_checks(json_object *checks, const char *config) {
     findings found = {0};
     const char *names[] = {"plugins/installed_plugins.json", "plugins/known_marketplaces.json"};
-    for (size_t i = 0; config && i < 2; i++) {
+    for (size_t i = 0; config && i < sizeof names / sizeof names[0]; i++) {
         char *path = tm_path(config, names[i]);
         json_object *object = read_json(path, &found);
         metadata_paths(object, &found, 0);

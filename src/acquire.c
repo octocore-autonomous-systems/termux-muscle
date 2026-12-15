@@ -1368,10 +1368,28 @@ static void prune_cache(const char *root_argument, const char *manifest, bool dr
     free(cache);
     free(root);
 }
+/* acquire-plan MANIFEST SELECTOR POLICY [METADATA [SIGNED_MANIFEST SIGNATURE]]:
+ * the plan alone, with registry metadata, or with Anthropic's signature too. */
+enum plan_argument {
+    PLAN_MANIFEST = 1,
+    PLAN_SELECTOR,
+    PLAN_POLICY,
+    PLAN_METADATA,
+    PLAN_SIGNED_MANIFEST,
+    PLAN_SIGNATURE,
+    PLAN_WITHOUT_METADATA = PLAN_METADATA,
+    PLAN_WITH_METADATA = PLAN_SIGNED_MANIFEST,
+    PLAN_WITH_SIGNATURE = PLAN_SIGNATURE + 1
+};
 int tm_acquire_main(int argc, char **argv) {
-    if (!strcmp(argv[0], "acquire-plan") && (argc == 4 || argc == 5 || argc == 7)) {
-        json_object *plan = make_plan(argv[1], argv[2], argv[3], argc >= 5 ? argv[4] : NULL,
-                                      argc == 7 ? argv[5] : NULL, argc == 7 ? argv[6] : NULL);
+    if (!strcmp(argv[0], "acquire-plan") &&
+        (argc == PLAN_WITHOUT_METADATA || argc == PLAN_WITH_METADATA ||
+         argc == PLAN_WITH_SIGNATURE)) {
+        bool metadata = argc >= PLAN_WITH_METADATA, signature = argc == PLAN_WITH_SIGNATURE;
+        json_object *plan = make_plan(argv[PLAN_MANIFEST], argv[PLAN_SELECTOR], argv[PLAN_POLICY],
+                                      metadata ? argv[PLAN_METADATA] : NULL,
+                                      signature ? argv[PLAN_SIGNED_MANIFEST] : NULL,
+                                      signature ? argv[PLAN_SIGNATURE] : NULL);
         tm_json_print(plan);
         json_object_put(plan);
         return 0;

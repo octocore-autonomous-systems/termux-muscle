@@ -332,6 +332,10 @@ tm_self_update() (
         error_code=update_failed
         message='The verified installer did not complete; inspect the transcript.'
     fi
+    # Two comparisons on purpose. Here a transcript that reaches 32 MiB may have
+    # been cut short, so completion is unconfirmed. self-update-json still
+    # encodes up to exactly 32 MiB and refuses more; that refusal falls back to
+    # the capture_failed object below.
     if (( $(stat -c %s -- "$work/transcript") >= transcript_max_bytes )); then
         status=$tm_exit_update_failed result=failed error_code=capture_failed complete=false
         message='The 32 MiB transcript limit was reached; update completion is unconfirmed.'

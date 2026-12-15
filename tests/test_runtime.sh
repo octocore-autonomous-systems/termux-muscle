@@ -98,6 +98,9 @@ TM_CUSTOM_TEST='preserve-me' "$core" run "$root" "$prefix" current normal -- "${
 grep '^arg:' "$scratch/normal" | tail -n "${#arguments[@]}" > "$scratch/actual-arguments"
 for value in "${arguments[@]}"; do line arg "$value"; done > "$scratch/expected-arguments"
 cmp "$scratch/actual-arguments" "$scratch/expected-arguments" || fail 'argument corruption'
+# Nothing after "--" forwards nothing: the executable is the last argument.
+"$core" run "$root" "$prefix" current normal -- > "$scratch/no-arguments"
+[[ $(grep '^arg:' "$scratch/no-arguments" | tail -n 1) == "$(line arg "$release/claude")" ]] || fail 'empty forwarding'
 contains "$scratch/normal" 'lease:inherited' 'shared lease must survive exec'
 contains "$scratch/normal" "$(line TM_CUSTOM_TEST preserve-me)" 'caller environment lost'
 pass 'native exec preserves exact arguments and inherited lease'
@@ -127,6 +130,15 @@ contains "$scratch/shell-probe-command" "$(line arg "$(realpath "$prefix/bin/bas
 contains "$scratch/shell-probe-command" 'lease:inherited' 'shell probe lost release lease'
 if grep -Fxq "$(line arg "$release/claude")" "$scratch/shell-probe-command"; then fail 'shell probe must not execute vendor binary'; fi
 rejects usage "$core" shell-probe "$root" "$prefix" current unexpected
+# Argument counts written out here: run needs ROOT PREFIX SELECTOR MODE and
+# "--"; context and shell-probe stop after the selector.
+rejects usage "$core" run "$root" "$prefix" current normal
+rejects usage "$core" run "$root" "$prefix" current normal forward
+rejects usage "$core" run "$root" "$prefix" current other --
+rejects usage "$core" shell-probe "$root" "$prefix"
+rejects usage "$core" context "$root" "$prefix" "$id" extra
+rejects usage "$core" run "$root" "$prefix"
+rejects usage "$core" run "$root"
 pass 'namespace-only shell probe shares exact verified binds and retained lease'
 
 printf 'int tm_preload_fixture(void) { return 1; }\n' > "$scratch/preload.c"

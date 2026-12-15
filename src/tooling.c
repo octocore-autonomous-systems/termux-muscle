@@ -525,15 +525,13 @@ static void run_tool(const char *root, const char *selector, int argc, char **ar
     if (setenv("TM_TOOL_FD", number, 1) || setenv("TM_TOOL_ID", id, 1) ||
         setenv("TM_TOOL_ROOT", root, 1))
         tm_die("environment", "Cannot export the owned tooling context.");
-    char **command = tm_alloc((size_t)(argc + 8) * sizeof *command);
-    command[0] = bash;
-    command[1] = script;
-    command[2] = "--root";
-    command[3] = (char *)root;
-    command[4] = "--prefix";
-    command[5] = (char *)prefix;
+    /* bash SCRIPT --root ROOT --prefix PREFIX ARGUMENTS..., then NULL. */
+    char *prefix_arguments[] = {bash, script, "--root", (char *)root, "--prefix", (char *)prefix};
+    enum { TOOL_PREFIX = sizeof prefix_arguments / sizeof prefix_arguments[0] };
+    char **command = tm_alloc(((size_t)argc + TOOL_PREFIX + 1) * sizeof *command);
+    memcpy(command, prefix_arguments, sizeof prefix_arguments);
     for (int i = 0; i < argc; i++)
-        command[i + 6] = args[i];
+        command[TOOL_PREFIX + i] = args[i];
     execv(bash, command);
     tm_die("exec_failed", "Cannot start the selected Bash management tool.");
 }
@@ -949,7 +947,7 @@ static void uninstall(const char *root, bool keep_root) {
     free(pointer);
     free(current);
     const char *names[] = {"termux-muscle", "claude", ".tm-dispatch"};
-    for (size_t i = 0; i < 3; i++) {
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
         const char *hash = tm_json_optional_string(stable, names[i]);
         char *bin = tm_path(root, "bin"), *p = tm_path(bin, names[i]);
         if (hash) {
