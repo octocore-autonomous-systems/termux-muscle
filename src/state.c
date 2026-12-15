@@ -754,7 +754,22 @@ int tm_state_main(int argc, char **argv) {
                     *history = tm_json_field(j, "history", json_type_array);
         const char *current = tm_json_optional_string(j, "current"),
                    *previous = tm_json_optional_string(j, "previous");
-        printf("%-10s %-14s %-9s %s\n", "Role", "Claude Code", "Backend", "Verified by");
+        /* One health line first: the active version and what verified it. */
+        if (current) {
+            char *release = tm_store_release(root, current), *p = tm_path(release, "payload.json");
+            json_object *receipt = tm_json_read(p);
+            char *version = tm_strdup(current);
+            version[strcspn(version, "-")] = 0;
+            tm_print_active_summary(NULL, version,
+                                    tm_json_optional_string(receipt, "compatibility_status"));
+            free(version);
+            json_object_put(receipt);
+            free(p);
+            free(release);
+        } else
+            tm_print_active_summary(NULL, NULL, NULL);
+        if (json_object_array_length(history))
+            printf("\n%-10s %-14s %-9s %s\n", "Role", "Claude Code", "Backend", "Verified by");
         for (size_t i = 0; i < json_object_array_length(history); i++) {
             const char *id = json_object_get_string(json_object_array_get_idx(history, i));
             const char *role = current && !strcmp(id, current)     ? "Current"
@@ -769,17 +784,11 @@ int tm_state_main(int argc, char **argv) {
                    : !strcmp(backend, TM_BACKEND_NATIVE) ? "native"
                    : !strcmp(backend, TM_BACKEND_PROOT)  ? "proot"
                                                          : "unknown",
-                   !policy                         ? "unknown"
-                   : !strcmp(policy, "signed")     ? "Anthropic's signature"
-                   : !strcmp(policy, "pinned")     ? "this project's device-tested pin"
-                   : !strcmp(policy, "unverified") ? "nothing (installed with --allow-unverified)"
-                                                   : "unknown");
+                   tm_verified_by(policy));
             json_object_put(receipt);
             free(p);
             free(release);
         }
-        if (!json_object_array_length(history))
-            puts("No active runtime. Run termux-muscle install.");
         json_object_put(j);
     } else if (!strcmp(cmd, "current") && argc == 3) {
         json_object *j = tm_store_state(root);

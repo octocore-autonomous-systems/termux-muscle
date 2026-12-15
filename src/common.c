@@ -249,6 +249,29 @@ bool tm_backend_native(const char *backend) {
         tm_die("invalid_backend", "Unknown runtime backend; choose native or proot.");
     return !strcmp(backend, TM_BACKEND_NATIVE);
 }
+/* What verified an installed release, from its receipt's compatibility_status,
+ * in the words both version listings use. */
+const char *tm_verified_by(const char *policy) {
+    return !policy                         ? "unknown"
+           : !strcmp(policy, "signed")     ? "Anthropic's signature"
+           : !strcmp(policy, "pinned")     ? "this project's device-tested pin"
+           : !strcmp(policy, "unverified") ? "nothing (installed with --allow-unverified)"
+                                           : "unknown";
+}
+void tm_print_active_summary(const char *status, const char *version, const char *policy) {
+    if (!version) {
+        puts("No Claude Code release is active; run termux-muscle install.");
+        return;
+    }
+    const char *words = tm_verified_by(policy);
+    printf("%s%sActive: %s, ", status ? status : "", status ? ". " : "", version);
+    if (policy && !strcmp(policy, "unverified"))
+        puts("not verified (installed with --allow-unverified).");
+    else if (!strcmp(words, "unknown"))
+        puts("verification unknown.");
+    else
+        printf("verified by %s.\n", words);
+}
 /* The length of a decimal number without a sign or a leading zero, or 0. */
 static size_t number_length(const char *s) {
     size_t n = 0;

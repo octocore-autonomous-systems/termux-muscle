@@ -118,6 +118,11 @@ bool tm_version_valid(const char *s);
 bool tm_release_valid(const char *s);
 bool tm_hex_valid(const char *s, size_t length);
 bool tm_backend_native(const char *backend);
+const char *tm_verified_by(const char *policy);
+/* The one-line health summary that opens both version listings: an optional
+ * status such as "Up to date", then the active version and what verified it.
+ * A NULL version says that no release is active. */
+void tm_print_active_summary(const char *status, const char *version, const char *policy);
 enum tm_musl_source tm_musl_source(const char *url, const char *version);
 json_object *tm_json_read(const char *path);
 json_object *tm_json_parse(const char *text, size_t size);

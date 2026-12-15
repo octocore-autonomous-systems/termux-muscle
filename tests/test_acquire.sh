@@ -843,25 +843,23 @@ JSON
 fresh=$listing/fresh-root
 "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/registry.json" "$fresh" all text > "$listing/all.txt"
 [[ ! -e $fresh ]] || fail 'listing created an installation root'
+# The wording Eric chose on 2026-12-14: a health line first, "kept for
+# rollback", "pinned · tested on the project's phone" (Eric, 2026-12-15), only the latest and stable
+# channels, and a two-line footer.
 diff -u - "$listing/all.txt" <<'TEXT' || fail 'available listing text changed'
+No Claude Code release is active; run termux-muscle install.
+
 Claude Code releases for Termux (linux-arm64-musl), newest first:
 
-VERSION    RELEASED    ON THIS DEVICE  NOTES
-2.1.11     -                           latest, deprecated by Anthropic
-2.1.10     2026-01-10                  pinned: device-tested with this Termux Muscle
-2.1.9      2026-01-09                  stable, device-tested with Termux Muscle 0.1.0 to 0.2.0
+VERSION    RELEASED    ON THIS DEVICE     NOTES
+2.1.11     -                              latest, deprecated by Anthropic
+2.1.10     2026-01-10                     pinned · tested on the project's phone
+2.1.9      2026-01-09                     stable, device-tested with Termux Muscle 0.1.0 to 0.2.0
 2.1.8      2026-01-08
 0.0.0      -
 
-Anthropic publishes and signs every release listed. Termux Muscle installs one
-only after that signature verifies and the release passes startup checks on
-this device:
-  termux-muscle update                          newest release (latest channel)
-  termux-muscle update --claude-version X.Y.Z   one exact release
-
-latest and stable are Anthropic's release channels. A device-tested release
-also went through this project's own test run on a phone; the pinned one is
-what --claude-version pinned and --offline install.
+termux-muscle update installs the newest; --claude-version X.Y.Z picks one.
+Every release is checked before use; see termux-muscle versions --help.
 TEXT
 "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/registry.json" "$fresh" 1 text > "$listing/one.txt"
 grep -Fq '2.1.11 ' "$listing/one.txt" && grep -Fq '2.1.10 ' "$listing/one.txt" || fail 'limit hid the pinned release'
@@ -882,45 +880,69 @@ old=$("$TM_CORE" with-lock "$root" existing -- bash "$test_root/tests/test_state
 [[ $("$TM_CORE" json-get "$listing/local.json" pin_history) == '[{"version":"2.1.9","project_versions":{"first":"0.1.0","last":"0.2.0"},"verified_on":"2026-01-09","report":"compatibility/fixture.json"}]' ]] || fail 'pin history missing from the JSON listing'
 # A manifest without pin_history (older project releases) still lists.
 printf '%s\n' '{"schema":1,"claude":{"version":"2.1.10","package":"@anthropic-ai/claude-code-linux-arm64-musl"}}' > "$listing/legacy.json"
-"$TM_CORE" acquire-available "$listing/legacy.json" "$listing/registry.json" "$fresh" all text | grep -Fxq '2.1.9      2026-01-09                  stable' || fail 'legacy manifest listing changed'
+"$TM_CORE" acquire-available "$listing/legacy.json" "$listing/registry.json" "$fresh" all text | grep -Fxq '2.1.9      2026-01-09                     stable' || fail 'legacy manifest listing changed'
 # A history entry naming the current pin never demotes the pin label.
 printf '%s\n' '{"schema":1,"claude":{"version":"2.1.10","package":"@anthropic-ai/claude-code-linux-arm64-musl"},"pin_history":[{"version":"2.1.10","project_versions":{"first":"0.1.0","last":"0.2.0"}}]}' > "$listing/conflict.json"
-"$TM_CORE" acquire-available "$listing/conflict.json" "$listing/registry.json" "$fresh" all text | grep -Fq '2.1.10     2026-01-10                  pinned: device-tested with this Termux Muscle' || fail 'conflicting history demoted the pin'
+"$TM_CORE" acquire-available "$listing/conflict.json" "$listing/registry.json" "$fresh" all text | grep -Fxq '2.1.10     2026-01-10                     pinned · tested on the project'\''s phone' || fail 'conflicting history demoted the pin'
 
 # Installed releases: what the device runs, and the one real warning.
 "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/registry.json" "$root" all text > "$listing/local.txt"
-grep -Fxq '2.1.8      2026-01-08  installed' "$listing/local.txt" || fail 'installed release not marked'
-grep -Fxq '2.1.7      -           active          no longer published' "$listing/local.txt" || fail 'active release not marked'
+grep -Fxq '2.1.8      2026-01-08  kept for rollback' "$listing/local.txt" || fail 'release kept for rollback not marked'
+grep -Fxq '2.1.7      -           active             no longer published' "$listing/local.txt" || fail 'active release not marked'
 ! grep -Fq 'signature check' "$listing/local.txt" || fail 'a release with no bypass receipt was flagged'
+! grep -Fwq 'installed' "$listing/local.txt" || fail 'the old installed label is still shown'
 printf '%s\n' '{"version":"2.1.8","compatibility_status":"unverified"}' > "$root/releases/$old/payload.json"
 "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/registry.json" "$root" all text |
-    grep -Fxq '2.1.8      2026-01-08  installed       installed without the signature check' || fail 'signature bypass not flagged'
+    grep -Fxq '2.1.8      2026-01-08  kept for rollback  installed without the signature check' || fail 'signature bypass not flagged'
 printf '%s\n' '{"version":"2.1.8","compatibility_status":"signed"}' > "$root/releases/$old/payload.json"
 "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/registry.json" "$root" all text |
-    grep -Fxq '2.1.8      2026-01-08  installed' || fail 'signed installed release flagged'
+    grep -Fxq '2.1.8      2026-01-08  kept for rollback' || fail 'signed installed release flagged'
 printf '%s\n' '{"schema":1,"claude":{"version":"2.1.10","package":"@anthropic-ai/claude-code-linux-arm64-musl"},"pin_history":[{"version":"2.1.9","project_versions":{"first":"0.2.0","last":"0.2.0"}}]}' > "$listing/single.json"
-"$TM_CORE" acquire-available "$listing/single.json" "$listing/registry.json" "$fresh" all text | grep -Fxq '2.1.9      2026-01-09                  stable, device-tested with Termux Muscle 0.2.0' || fail 'single-release history label'
+"$TM_CORE" acquire-available "$listing/single.json" "$listing/registry.json" "$fresh" all text | grep -Fxq '2.1.9      2026-01-09                     stable, device-tested with Termux Muscle 0.2.0' || fail 'single-release history label'
+
+# The health line: the active release against Anthropic's latest channel, and
+# what verified it. A release ahead of the channel is up to date; a latest tag
+# that is no exact version gives no status.
+active_id=$("$TM_CORE" state "$root" current)
+health() { "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/health-registry.json" "$root" all text | head -n 1; }
+for health_case in '2.1.11|Update available: 2.1.11. ' '2.1.7|Up to date. ' '2.1.6|Up to date. ' 'Bad|'; do
+    sed "s/\"latest\":\"2.1.11\"/\"latest\":\"${health_case%%|*}\"/" "$listing/registry.json" > "$listing/health-registry.json"
+    [[ $(health) == "${health_case#*|}Active: 2.1.7, verification unknown." ]] || fail "health line for latest ${health_case%%|*}"
+done
+sed 's/"latest":"2.1.11"/"latest":7/' "$listing/registry.json" > "$listing/health-registry.json"
+[[ $(health) == 'Active: 2.1.7, verification unknown.' ]] || fail 'a non-string latest tag gave a status'
+cp -- "$root/releases/$active_id/payload.json" "$listing/active-payload"
+sed 's/"latest":"2.1.11"/"latest":"2.1.7"/' "$listing/registry.json" > "$listing/health-registry.json"
+for policy_case in "signed|verified by Anthropic's signature" "pinned|verified by this project's device-tested pin" 'unverified|not verified (installed with --allow-unverified)'; do
+    printf '{"version":"2.1.7","compatibility_status":"%s"}\n' "${policy_case%%|*}" > "$root/releases/$active_id/payload.json"
+    [[ $(health) == "Up to date. Active: 2.1.7, ${policy_case#*|}." ]] || fail "health line for the ${policy_case%%|*} policy"
+done
+cp -- "$listing/active-payload" "$root/releases/$active_id/payload.json"
 
 # Limits written out here: a listing limit up to 10000, tag names up to 32
-# characters, four tags beside a version and every other note at once.
+# characters in JSON, and every note at once. The text view names only the
+# latest and stable channels; next and other tags stay in JSON.
 "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/registry.json" "$fresh" 10000 text > /dev/null
 must_fail invalid_arguments "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/registry.json" "$fresh" 10001 text
 tag32=abcdefghijklmnopqrstuvwxyz012345 tag33=abcdefghijklmnopqrstuvwxyz0123456
 printf '%s\n' '{"schema":1,"claude":{"version":"2.1.10","package":"@anthropic-ai/claude-code-linux-arm64-musl"},"pin_history":[{"version":"2.1.8","project_versions":{"first":"0.1.0","last":"0.1.0"}}]}' > "$listing/notes.json"
-printf '{"name":"@anthropic-ai/claude-code-linux-arm64-musl","dist-tags":{"t1":"2.1.8","t2":"2.1.8","t3":"2.1.8","t4":"2.1.8","t5":"2.1.8","%s":"2.1.10","%s":"2.1.10"},"versions":{"2.1.8":{"deprecated":"x"},"2.1.10":{}},"time":{"2.1.8":"2026-01-08T00:00:00.000Z"}}\n' "$tag32" "$tag33" > "$listing/notes-registry.json"
+printf '{"name":"@anthropic-ai/claude-code-linux-arm64-musl","dist-tags":{"t1":"2.1.8","t2":"2.1.8","next":"2.1.8","stable":"2.1.8","t5":"2.1.8","%s":"2.1.10","%s":"2.1.10","latest":"2.1.10"},"versions":{"2.1.8":{"deprecated":"x"},"2.1.10":{}},"time":{"2.1.8":"2026-01-08T00:00:00.000Z"}}\n' "$tag32" "$tag33" > "$listing/notes-registry.json"
 printf '%s\n' '{"version":"2.1.8","compatibility_status":"unverified"}' > "$root/releases/$old/payload.json"
 "$TM_CORE" acquire-available "$listing/notes.json" "$listing/notes-registry.json" "$root" all text > "$listing/notes.txt"
-grep -Fxq '2.1.8      2026-01-08  installed       t1, t2, t3, t4, device-tested with Termux Muscle 0.1.0, installed without the signature check, deprecated by Anthropic' "$listing/notes.txt" || fail 'combined notes'
-grep -Fxq "2.1.10     -                           $tag32, pinned: device-tested with this Termux Muscle" "$listing/notes.txt" || fail '32-character tag'
-! grep -Fq "$tag33" "$listing/notes.txt" || fail '33-character tag shown'
-grep -Fxq '2.1.7      -           active          no longer published' "$listing/notes.txt" || fail 'unpublished note'
+grep -Fxq '2.1.8      2026-01-08  kept for rollback  stable, device-tested with Termux Muscle 0.1.0, installed without the signature check, deprecated by Anthropic' "$listing/notes.txt" || fail 'combined notes'
+grep -Fxq '2.1.10     -                              latest, pinned · tested on the project'\''s phone' "$listing/notes.txt" || fail 'channel and pin notes'
+for hidden in t1 t5 next "$tag32" "$tag33"; do ! grep -Fwq -- "$hidden" "$listing/notes.txt" || fail "tag $hidden shown in the text listing"; done
+grep -Fxq '2.1.7      -           active             no longer published' "$listing/notes.txt" || fail 'unpublished note'
+"$TM_CORE" acquire-available "$listing/notes.json" "$listing/notes-registry.json" "$root" all json > "$listing/notes.json.out"
+[[ $("$TM_CORE" json-get "$listing/notes.json.out" releases) == *'"tags":["'"$tag32"'","latest"]'*'"tags":["t1","t2","next","stable","t5"]'* ]] ||
+    { cat -- "$listing/notes.json.out" >&2; fail 'the JSON listing lost a tag'; }
 printf '%s\n' '{"version":"2.1.8","compatibility_status":"signed"}' > "$root/releases/$old/payload.json"
 
 printf '%s\n' '{"name":"@evil/claude-code-linux-arm64-musl","versions":{}}' > "$listing/other.json"
 must_fail invalid_metadata "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/other.json" "$fresh" all text
 must_fail invalid_arguments "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/registry.json" "$fresh" 0 text
 must_fail invalid_arguments "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/registry.json" "$fresh" all yaml
-pass 'available versions: numeric order, device and device-tested labels, signature-bypass warning, limits and safe tags'
+pass 'available versions: health line, numeric order, device and device-tested labels, channels, signature-bypass warning, limits and safe tags'
 
 # The listing downloads one registry document within 60 s and 16 MiB, the size
 # MAX_REGISTRY_DOCUMENT lets tm-core read. The helper's JSON parser currently
