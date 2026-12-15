@@ -138,6 +138,55 @@ static size_t widen_program_headers(unsigned char *bytes, unsigned int count,
     }
     return size;
 }
+/* "dynamic-..." scenarios move the executable's dynamic table past the
+ * 768-byte image. "dynamic-references-N" lists one DT_NEEDED and N - 1
+ * empty DT_RPATH entries; the others break the table's structure. Counts
+ * are written out here, independently of src/acquire.c. */
+#define DYNAMIC_TABLE_OFFSET 768
+static size_t rewrite_dynamic(unsigned char *bytes, const char *scenario) {
+    Elf64_Dyn table[40];
+    size_t n = 0, extra_bytes = 0;
+    Elf64_Dyn needed = {.d_tag = DT_NEEDED, .d_un.d_val = 1},
+              strtab = {.d_tag = DT_STRTAB, .d_un.d_ptr = 0x400200},
+              strsz = {.d_tag = DT_STRSZ, .d_un.d_val = strlen(LIBC) + 2}, end = {.d_tag = DT_NULL};
+    if (!strncmp(scenario, "references-", 11)) {
+        unsigned long references = strtoul(scenario + 11, NULL, 10);
+        if (!references || references + 3 > sizeof table / sizeof table[0])
+            tm_die("fixture_failed", "Unsupported dynamic reference count.");
+        table[n++] = needed;
+        for (unsigned long i = 1; i < references; i++)
+            table[n++] = (Elf64_Dyn){.d_tag = DT_RPATH, .d_un.d_val = 0};
+        table[n++] = strtab;
+        table[n++] = strsz;
+        table[n++] = end;
+    } else if (!strcmp(scenario, "unterminated")) {
+        table[n++] = needed;
+        table[n++] = strtab;
+        table[n++] = strsz;
+    } else if (!strcmp(scenario, "misaligned")) {
+        table[n++] = needed;
+        table[n++] = strtab;
+        table[n++] = strsz;
+        table[n++] = end;
+        extra_bytes = sizeof(Elf64_Dyn) / 2;
+    } else if (!strcmp(scenario, "two-string-tables")) {
+        table[n++] = needed;
+        table[n++] = strtab;
+        table[n++] = strtab;
+        table[n++] = strsz;
+        table[n++] = end;
+    } else
+        tm_die("fixture_failed", "Unknown dynamic table scenario.");
+    size_t size = n * sizeof table[0] + extra_bytes;
+    memset(bytes + DYNAMIC_TABLE_OFFSET, 0, size);
+    memcpy(bytes + DYNAMIC_TABLE_OFFSET, table, n * sizeof table[0]);
+    Elf64_Phdr dynamic;
+    memcpy(&dynamic, bytes + 176, sizeof dynamic);
+    dynamic.p_offset = DYNAMIC_TABLE_OFFSET;
+    dynamic.p_filesz = dynamic.p_memsz = size;
+    memcpy(bytes + 176, &dynamic, sizeof dynamic);
+    return DYNAMIC_TABLE_OFFSET + size;
+}
 static struct archive *writer(const char *path) {
     struct archive *a = archive_write_new();
     archive_write_add_filter_gzip(a);
@@ -260,6 +309,8 @@ int main(int argc, char **argv) {
             tm_die("fixture_failed", "Unknown program header scenario.");
         binary_size = widen_program_headers(binary, count, last_out_of_bounds);
     }
+    if (!strncmp(mode, "dynamic-", 8))
+        binary_size = rewrite_dynamic(binary, mode + 8);
     char *binary_path = tm_path(directory, "original-claude"),
          *loader_path = tm_path(directory, "original-loader");
     tm_atomic_write(binary_path, binary, binary_size, 0700);
@@ -287,9 +338,19 @@ int main(int argc, char **argv) {
         member(a, "package/claude", NULL, 0, "/system/bin/sh");
     if (!strcmp(mode, "parent-link"))
         member(a, "package", NULL, 0, "/tmp");
-    member(a, "package/claude", binary, binary_size, NULL);
+    /* "entries-N" fills the package to N archive entries in all. */
+    if (!strncmp(mode, "entries-", 8))
+        for (unsigned long i = 3, total = strtoul(mode + 8, NULL, 10); i < total; i++) {
+            char filler[64];
+            snprintf(filler, sizeof filler, "package/filler-%lu", i);
+            member(a, filler, "", 0, NULL);
+        }
+    if (strcmp(mode, "missing-binary"))
+        member(a, "package/claude", binary, binary_size, NULL);
     if (!strcmp(mode, "duplicate"))
         member(a, "./package/claude", binary, binary_size, NULL);
+    if (!strcmp(mode, "duplicate-manifest"))
+        member(a, "package/package.json", package_text, strlen(package_text), NULL);
     if (!strcmp(mode, "manifest-nul")) {
         size_t length = strlen(package_text);
         char *nul_text = tm_alloc(length + 5);
@@ -297,9 +358,10 @@ int main(int argc, char **argv) {
         memcpy(nul_text + length + 1, "bad", 3);
         member(a, "package/package.json", nul_text, length + 4, NULL);
         free(nul_text);
-    } else
+    } else if (strcmp(mode, "missing-manifest"))
         member(a, "package/package.json", package_text, strlen(package_text), NULL);
-    member(a, "package/LICENSE.md", "Fixture vendor license\n", 23, NULL);
+    if (strcmp(mode, "no-license"))
+        member(a, "package/LICENSE.md", "Fixture vendor license\n", 23, NULL);
     finish(a);
     char *signature = tm_path(directory, "signature.gz"),
          *metadata = tm_path(directory, "metadata.gz"), *payload = tm_path(directory, "payload.gz");
