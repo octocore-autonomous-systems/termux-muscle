@@ -6,6 +6,7 @@ The capability matrix grows only when someone supplies a report. **PASS** means 
 
 | Tested configuration | Install | Start | Shell namespace | Claude tools | Manual | Update | Rollback | Removal | Evidence |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | --- |
+| **0.25.0, 2026-12-15 UTC** · Samsung Galaxy S26 Ultra · SM-S948U · Android 17 / API 37 · Termux 0.118.3 (GitHub) | PASS³¹ | PASS | PASS | PASS | — | PASS | PASS | PASS | [Maintainer report](../compatibility/galaxy-s26-ultra-0.25.0-20261215.md) · [JSON](../compatibility/galaxy-s26-ultra-0.25.0-20261215.json) |
 | **0.24.3, 2026-12-15 UTC** · Samsung Galaxy S26 Ultra · SM-S948U · Android 17 / API 37 · Termux 0.118.3 (GitHub) | PASS³⁰ | PASS | PASS | PASS | — | PASS | PASS | PASS | [Maintainer report](../compatibility/galaxy-s26-ultra-0.24.3-20261215.md) · [JSON](../compatibility/galaxy-s26-ultra-0.24.3-20261215.json) |
 | **0.24.2, 2026-12-15 UTC** · Samsung Galaxy S26 Ultra · SM-S948U · Android 17 / API 37 · Termux 0.118.3 (GitHub) | PASS²⁹ | PASS | PASS | PASS | — | PASS | PASS | PASS | [Maintainer report](../compatibility/galaxy-s26-ultra-0.24.2-20261215.md) · [JSON](../compatibility/galaxy-s26-ultra-0.24.2-20261215.json) |
 | **0.24.1, 2026-12-14 UTC** · Samsung Galaxy S26 Ultra · SM-S948U · Android 17 / API 37 · Termux 0.118.3 (GitHub) | PASS²⁸ | PASS | PASS | PASS | — | PASS | PASS | PASS | [Maintainer report](../compatibility/galaxy-s26-ultra-0.24.1-20261214.md) · [JSON](../compatibility/galaxy-s26-ultra-0.24.1-20261214.json) |
@@ -37,6 +38,8 @@ The capability matrix grows only when someone supplies a report. **PASS** means 
 | **0.3.0, 2026-09-24 UTC** · Samsung Galaxy S26 Ultra · SM-S948U · Android 16 / API 36 · Termux 0.118.3 (GitHub) | PASS² | PASS | PASS | PASS | — | PASS | PASS | PASS | [Maintainer report](../compatibility/galaxy-s26-ultra-0.3.0-20260924.md) · [JSON](../compatibility/galaxy-s26-ultra-0.3.0-20260924.json) |
 | **0.2.0, 2026-09-15 UTC** · Samsung Galaxy S26 Ultra · SM-S948U · Android 16 / API 36 · Termux 0.118.3 (GitHub) | PASS¹ | PASS | PASS | PASS | PASS | PASS | PASS | PASS | [Maintainer report](../compatibility/galaxy-s26-ultra-0.2.0-20260915.md) · [JSON](../compatibility/galaxy-s26-ultra-0.2.0-20260915.json) |
 | **0.1.0, 2026-09-14** · Samsung Galaxy S26 Ultra · SM-S948U · Android 16 / API 36 · Termux 0.118.3 (GitHub) | PASS | PASS | PASS | PASS | — | PASS | PASS | PASS | [Historical report](../compatibility/galaxy-s26-ultra-20260914.md) · [JSON](../compatibility/galaxy-s26-ultra-20260914.json) |
+
+³¹ On 2026-12-15 the isolated no-link installation passed with Claude Code 2.1.347. Native Opus 5.5 tool use and PRoot startup passed. Interactive, background and screen-off testing remains manual. The live installation stayed unchanged.
 
 ³⁰ On 2026-12-15 the isolated no-link installation passed with Claude Code 2.1.347. Native Opus 5.5 tool use and PRoot startup passed. Interactive, background and screen-off testing remains manual. The live installation stayed unchanged.
 

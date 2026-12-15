@@ -207,8 +207,13 @@
         "minimum_claude_version": "2.1.197"
       }
     ],
-    "verified": [],
-    "availability_note": "Documented minimum client versions come from Anthropic's model configuration reference, reviewed on 2026-09-29. Sonnet 5.5 requires Claude Code 2.1.284 or later and Opus 5.5 requires 2.1.280 or later. Model acceptance for 0.25.0 is pending. Earlier reports retain their dated results for their own project and client versions. Model availability depends on account, provider and organization policy."
+    "verified": [
+      "claude-opus-5-5"
+    ],
+    "availability_note": "Documented minimum client versions come from Anthropic's model configuration reference, reviewed on 2026-09-29. Sonnet 5.5 requires Claude Code 2.1.284 or later and Opus 5.5 requires 2.1.280 or later. On 2026-12-15 Opus 5.5 passed the authenticated Bash fixture on the Galaxy S26 Ultra with Termux Muscle 0.25.0 and Claude Code 2.1.347 on the native backend. Earlier reports retain their dated results for their own project and client versions. Model availability depends on account, provider and organization policy."
   },
-  "reports": []
+  "reports": [
+    "compatibility/galaxy-s26-ultra-0.25.0-20261215.json"
+  ],
+  "verified_on": "2026-12-15"
 }
