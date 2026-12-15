@@ -41,6 +41,7 @@ set -euo pipefail
 root=$2; shift 4
 case ${1:-} in
     hold) printf ready > "$2"; exec sleep 30 ;;
+    lease) printf '%s' "$TM_TOOL_FD" ;;
     remove) exec "$TM_TEST_CORE" with-lock "$root" existing -- "$TM_TEST_CORE" tooling "$root" uninstall ;;
     *) printf '%s\0' "$@" ;;
 esac
@@ -837,5 +838,98 @@ if [[ -n $shared_shell ]]; then
 else
     printf 'SKIP tooling: no readable executable Bash owned by another UID is available\n'
 fi
+
+# Staging limits, written out here independently of src/tooling.c: at most
+# 1024 files, 16 directories deep and 32 MiB (33554432 bytes) in all.
+limits=$scratch/limit-stage
+stage_files() { find "$limits" -type f | wc -l; }
+stage_bytes() { find "$limits" -type f -printf '%s\n' | awk '{ total += $1 } END { print total }'; }
+reset_limits() { rm -rf -- "$limits"; cp -R -- "$stage" "$limits"; mkdir -p -- "$limits/docs/fill"; }
+publish_limits() { tooling publish "$limits" 0.1.0 "$prefix"; }
+reset_limits
+for ((i = $(stage_files); i < 1024; i++)); do : > "$limits/docs/fill/$i"; done
+[[ $(stage_files) == 1024 ]]
+new_case files-1024
+publish_limits > /dev/null || fail '1024 staged files refused'
+: > "$limits/docs/fill/extra"
+new_case files-1025
+rejects tooling_stage publish_limits
+reset_limits
+deep=$limits/docs
+for i in $(seq 2 16); do deep=$deep/d$i; done
+mkdir -p -- "$deep" && : > "$deep/file"
+new_case depth-16
+publish_limits > /dev/null || fail 'a file 16 directories deep was refused'
+mkdir -- "$deep/d17" && : > "$deep/d17/file"
+new_case depth-17
+rejects tooling_stage publish_limits
+reset_limits
+truncate -s $((33554432 - $(stage_bytes))) "$limits/docs/fill/bulk"
+[[ $(stage_bytes) == 33554432 ]]
+new_case bytes-32mib
+publish_limits > /dev/null || fail 'a 32 MiB stage was refused'
+: > "$limits/docs/fill/one" && printf x > "$limits/docs/fill/one"
+new_case bytes-over
+rejects tooling_stage publish_limits
+rm -rf -- "$limits"
+reset_limits
+printf '0.1.0\n%122s' '' | tr ' ' '\n' > "$limits/VERSION"
+[[ $(wc -c < "$limits/VERSION") == 128 ]]
+new_case version-128
+publish_limits > /dev/null || fail 'a 128-byte VERSION file was refused'
+printf '\n' >> "$limits/VERSION"
+new_case version-129
+rejects invalid_file publish_limits
+rm -rf -- "$limits"
+pass 'staged tooling: 1024 files, 16 directories, 32 MiB and a 128-byte VERSION accepted, one more of each refused'
+
+# Recorded tooling state: up to 4096 history entries; an inventory below four
+# files is refused before any file is checked. Leases are kept on descriptor 10
+# or above, and an inherited lease below 3 is refused.
+new_case records
+id=$(publish)
+cp -- "$root/tooling.json" "$scratch/tools-before.json"
+for n in 4096 4097; do
+    awk -v n="$n" -v id="$id" '/"history":\[/ { printf "  \"history\":["; for (i = 0; i < n; i++) printf "%s\"%s\"", i ? "," : "", id; print "],"; skip = 1; next }
+        skip { if (/\]/) skip = 0; next } { print }' "$scratch/tools-before.json" > "$root/tooling.json"
+    [[ $(grep -o "\"0\.1\.0-[0-9a-f]*\"" "$root/tooling.json" | wc -l) == "$n" ]] || fail 'history fixture not written'
+    if [[ $n == 4096 ]]; then
+        "$core" tooling "$root" show > /dev/null || fail '4096 tool history entries refused'
+    else
+        rejects tooling_state "$core" tooling "$root" show
+    fi
+done
+cp -- "$scratch/tools-before.json" "$root/tooling.json"
+owned=$root/tools/$id/.owned.json
+cp -- "$owned" "$scratch/owned-before.json"
+for keep in 4 3; do
+    awk -v keep="$keep" '/"files":\{/ { infiles = 1; print; next }
+        infiles && /^    "/ { if (++seen > keep) { skip = 1 } else { skip = 0 } }
+        infiles && /^  \}/ { infiles = 0; skip = 0 }
+        !skip { print }' "$scratch/owned-before.json" | sed -z 's/},\n  }/}\n  }/' > "$owned"
+    if [[ $keep == 4 ]]; then
+        "$core" tooling "$root" run "$id" -- lease > /dev/null || { cat "$owned" >&2; fail 'a four-file inventory was refused'; }
+    else
+        rejects tooling_integrity "$core" tooling "$root" run "$id" -- lease
+        grep -Fq 'inventory is incomplete' "$scratch/error" || fail 'three-file inventory refused for another reason'
+    fi
+done
+cp -- "$scratch/owned-before.json" "$owned"
+lease_fd=$("$core" tooling "$root" run "$id" -- lease)
+[[ $lease_fd =~ ^[0-9]+$ && $lease_fd -ge 10 ]] || fail "tool lease on descriptor $lease_fd"
+"$core" with-lock "$root" existing -- bash -c '[[ $TM_LOCK_FD -ge 10 ]]' || fail 'maintenance lease below descriptor 10'
+for inherited in 2 3; do
+    if env TM_TOOL_FD=$inherited TM_TOOL_ROOT="$root" TM_TOOL_ID="$id" "$core" with-lock "$root" existing -- \
+        "$core" tooling "$root" uninstall > "$scratch/out" 2> "$scratch/error" 3< /dev/null; then
+        fail "inherited lease $inherited accepted"
+    fi
+    if [[ $inherited == 2 ]]; then
+        grep -Fq ': tooling_lease: Inherited tooling lease is invalid.' "$scratch/error" || { cat "$scratch/error" >&2; fail 'descriptor 2 not refused as invalid'; }
+    else
+        grep -Fq ': tooling_lease: Inherited tooling lease no longer matches' "$scratch/error" || { cat "$scratch/error" >&2; fail 'descriptor 3 not checked against the lease'; }
+    fi
+done
+[[ -d $root/tools/$id ]] || fail 'refused uninstall changed the installation'
+pass 'tool history up to 4096 entries, inventories from four files, leases at descriptor 10 or above and never below 3'
 
 printf '%s tooling regression groups passed\n' "$count"

@@ -152,4 +152,42 @@ cp "$restart/state.json" "$scratch/valid-state"
 printf '{"schema":1,"installation_id":"11111111-2222-4333-a444-555555555555","generation":0,"current":"../../escape","previous":null,"history":[]}\n' > "$restart/state.json"
 rejects invalid_state "$core" state "$restart" show
 pass 'symlink roots and traversal identifiers cannot become managed releases'
+# Limits written out here independently of src/state.c: a root at least three
+# directories below /, 10000 history entries, retention 2 (default) to 10000,
+# lock descriptors from 3 and kept at 10 or above, trees 32 directories deep.
+rejects unsafe_root "$core" root-check /proc/termux-muscle-limit
+[[ $("$core" root-check /proc/sys/termux-muscle-limit) == /proc/sys/termux-muscle-limit ]] || fail 'three-level root refused'
+root=$scratch/limits/install
+"$core" with-lock "$root" create -- true
+a=$(new_release 2.0.0 activate); b=$(new_release 2.0.1 activate); c=$(new_release 2.0.2 activate)
+cp "$root/state.json" "$scratch/limits-state"
+for n in 10000 10001; do
+    awk -v n="$n" -v id="$a" '/"history":\[/ { printf "  \"history\":["; for (i = 0; i < n; i++) printf "%s\"%s\"", i ? "," : "", id; print "],"; skip = !/\]/; next }
+        skip { if (/\]/) skip = 0; next } { print }' "$scratch/limits-state" > "$root/state.json"
+    [[ $(grep -o "\"$a\"" "$root/state.json" | wc -l) == "$n" ]] || fail 'history fixture not written'
+    if [[ $n == 10000 ]]; then
+        "$core" state "$root" show > /dev/null || fail '10000 history entries refused'
+    else
+        rejects invalid_state "$core" state "$root" show
+        grep -Fq 'Release history exceeds its limit.' "$scratch/error" || fail 'history limit message'
+    fi
+done
+cp "$scratch/limits-state" "$root/state.json"
+rejects lock_required env TM_LOCK_FD=2 TM_LOCK_ROOT="$root" "$core" state "$root" candidate 2.0.3
+grep -Fq 'Maintenance lock descriptor is invalid.' "$scratch/error" || fail 'descriptor 2 accepted as a lock'
+rejects lock_required env TM_LOCK_FD=3 TM_LOCK_ROOT="$root" "$core" state "$root" candidate 2.0.3 3< /dev/null
+grep -Fq 'Maintenance lock descriptor is invalid.' "$scratch/error" && fail 'descriptor 3 refused by number'
+"$core" with-lock "$root" existing -- bash -c '[[ $TM_LOCK_FD -ge 10 ]]' || fail 'maintenance lock kept below descriptor 10'
+locked cleanup 10000 --dry-run > /dev/null || fail 'retention 10000 refused'
+rejects invalid_retention "$core" with-lock "$root" existing -- "$core" state "$root" cleanup 10001
+mkdir -p "$root/releases/$a/$(printf 'd/%.0s' $(seq 32))"
+locked cleanup 3 > /dev/null
+[[ -d $root/releases/$a ]] || fail 'retention 3 removed the third release'
+locked cleanup > /dev/null
+[[ ! -e $root/releases/$a && -d $root/releases/$b && -d $root/releases/$c ]] || fail 'default retention is not current and previous'
+d=$(new_release 2.0.3 activate)
+mkdir -p "$root/releases/$b/$(printf 'd/%.0s' $(seq 33))"
+rejects cleanup_failed "$core" with-lock "$root" existing -- "$core" state "$root" cleanup
+grep -Fq 'nesting limit' "$scratch/error" || fail 'deep tree refused for another reason'
+pass 'root depth, history, retention, lock descriptors and removal depth keep their limits'
 printf '%s state regression groups passed\n' "$count"

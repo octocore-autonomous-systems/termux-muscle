@@ -11,6 +11,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* Release history entries kept in state.json. */
+#define STATE_HISTORY_MAX 10000
+/* cleanup keeps the current and previous releases at least, and never asks
+ * for more than the history can hold. */
+#define RETENTION_MIN 2
+#define RETENTION_MAX STATE_HISTORY_MAX
+
 static bool exists(const char *p) {
     struct stat s;
     if (!lstat(p, &s))
@@ -75,7 +82,11 @@ char *tm_store_root(const char *path) {
             depth++;
     char *home = getenv("HOME") ? realpath(getenv("HOME"), NULL) : NULL;
     char *prefix = getenv("PREFIX") ? realpath(getenv("PREFIX"), NULL) : NULL;
-    if (depth < 3 || (home && !strcmp(home, root)) || (prefix && !strcmp(prefix, root)))
+    /* An installation root sits at least three directories below /, so it
+     * cannot be /, /data or a similar shared directory. */
+    enum { ROOT_MIN_DEPTH = 3 };
+    if (depth < ROOT_MIN_DEPTH || (home && !strcmp(home, root)) ||
+        (prefix && !strcmp(prefix, root)))
         tm_die("unsafe_root",
                "Choose a dedicated installation directory, not a home or system directory.");
     free(home);
@@ -117,7 +128,7 @@ json_object *tm_store_state(const char *root) {
     nullable_release(j, "current");
     nullable_release(j, "previous");
     json_object *history = tm_json_field(j, "history", json_type_array);
-    if (json_object_array_length(history) > 10000)
+    if (json_object_array_length(history) > STATE_HISTORY_MAX)
         tm_die("invalid_state", "Release history exceeds its limit.");
     for (size_t i = 0; i < json_object_array_length(history); i++) {
         json_object *v = json_object_array_get_idx(history, i);
@@ -150,7 +161,7 @@ void tm_store_require_lock(const char *root) {
     char *end;
     errno = 0;
     long parsed = strtol(text, &end, 10);
-    if (errno || *end || parsed < 3 || parsed > INT_MAX)
+    if (errno || *end || parsed < TM_INHERITED_FD_MIN || parsed > INT_MAX)
         tm_die("lock_required", "Maintenance lock descriptor is invalid.");
     int fd = (int)parsed;
     char *p = tm_path(root, ".lock");
@@ -343,7 +354,7 @@ static int with_lock(int argc, char **argv) {
         initialize(root, pending);
     else
         json_object_put(tm_store_identity(root));
-    int inherited = fcntl(fd, F_DUPFD, 10);
+    int inherited = fcntl(fd, F_DUPFD, TM_KEPT_FD_FLOOR);
     if (inherited < 0)
         tm_die("lock_failed", "Cannot preserve maintenance lock across subprocesses.");
     close(fd);
@@ -556,7 +567,7 @@ static bool selected(json_object *state, const char *id, size_t keep) {
 /* Never follow symlinks while removing an owned, exclusively leased tombstone.
  * Stale replacement inodes are rejected by recovery before entering this tree. */
 static void remove_children(int dirfd, unsigned int depth) {
-    if (depth > 32)
+    if (depth > TM_REMOVE_MAX_DEPTH)
         tm_die("cleanup_failed",
                "Owned tree exceeds the supported nesting limit; preserved for inspection.");
     int duplicate = dup(dirfd);
@@ -669,7 +680,7 @@ static void recover_deletions(const char *root, json_object *state) {
     free(releases);
 }
 static void cleanup(const char *root, size_t keep, bool dry_run) {
-    if (keep < 2)
+    if (keep < RETENTION_MIN)
         tm_die("invalid_retention", "Keep at least the current and previous releases.");
     json_object *state = tm_store_state(root);
     if (!dry_run)
@@ -801,13 +812,13 @@ int tm_state_main(int argc, char **argv) {
             activate(root, id);
             json_object_put(j);
         } else if (!strcmp(cmd, "cleanup") && (argc == 3 || argc == 4 || argc == 5)) {
-            size_t keep = 2;
+            size_t keep = RETENTION_MIN;
             bool dry = false;
             if (argc > 3) {
                 char *end;
                 errno = 0;
                 unsigned long v = strtoul(argv[3], &end, 10);
-                if (errno || !*argv[3] || *end || v > 10000)
+                if (errno || !*argv[3] || *end || v > RETENTION_MAX)
                     tm_die("invalid_retention", "Retention count is invalid.");
                 keep = (size_t)v;
             }

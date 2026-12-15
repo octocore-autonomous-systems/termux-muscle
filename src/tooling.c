@@ -13,6 +13,20 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* Tool releases recorded in tools.json. */
+#define TOOL_HISTORY_MAX 4096
+/* A staged tool release: at most 1024 files, 32 MiB in all (and so per file),
+ * 16 directories deep. Publication also requires the six files it names; a
+ * recorded inventory needs at least four entries before each is verified. */
+#define TOOL_FILES_MIN 4
+#define TOOL_FILES_MAX 1024
+#define TOOL_STAGE_MAX_BYTES (32U * 1024U * 1024U)
+#define TOOL_STAGE_MAX_DEPTH 16U
+_Static_assert(TOOL_STAGE_MAX_DEPTH <= TM_REMOVE_MAX_DEPTH,
+               "every published tool tree can be removed");
+/* A staged VERSION file: one X.Y.Z version and its line ending, with room. */
+#define STAGED_VERSION_MAX_BYTES 128
+
 static void uninstall(const char *root, bool keep_root);
 
 static bool present(const char *p) {
@@ -71,7 +85,7 @@ static json_object *tool_state(const char *root) {
     }
     free(p);
     json_object *a = tm_json_field(j, "history", json_type_array);
-    if (json_object_array_length(a) > 4096)
+    if (json_object_array_length(a) > TOOL_HISTORY_MAX)
         tm_die("tooling_state", "Tool history exceeds its limit.");
     for (size_t i = 0; i < json_object_array_length(a); i++) {
         json_object *v = json_object_array_get_idx(a, i);
@@ -117,7 +131,8 @@ static void tool_verify(const char *root, const char *id) {
     char *dir;
     json_object *j = tool_record(root, id, &dir),
                 *files = tm_json_field(j, "files", json_type_object);
-    if (json_object_object_length(files) < 4 || json_object_object_length(files) > 1024)
+    if (json_object_object_length(files) < TOOL_FILES_MIN ||
+        json_object_object_length(files) > TOOL_FILES_MAX)
         tm_die("tooling_integrity", "Tool file inventory is incomplete or excessive.");
     json_object_object_foreach(files, name, entry) {
         if (!relative_safe(name))
@@ -154,6 +169,8 @@ static char *current_pointer(const char *root, bool validate_target) {
     struct stat st;
     if (lstat(p, &st) || !S_ISLNK(st.st_mode) || st.st_uid != getuid())
         tm_die("tooling_pointer", "Current tooling pointer was replaced; preserved.");
+    /* Scratch as in links.c: a longer target is refused here, a malformed
+     * shorter one by tm_release_valid. */
     char buf[128];
     ssize_t n = readlink(p, buf, sizeof buf - 1);
     free(p);
@@ -218,12 +235,13 @@ static char *wrapper(const char *root, const char *prefix, bool claude) {
                                 "without whitespace.");
     char *dispatch = tm_path(root, "bin/.tm-dispatch"), *quoted = shell_quote(dispatch),
          *qr = shell_quote(root);
-    size_t n = strlen(bash) + strlen(quoted) + strlen(qr) + 256;
+    static const char format[] = "#!%s\n# Owned by Termux Muscle; tooling protocol 1.\nexec %s "
+                                 "tooling %s run current -- %s\"$@\"\n",
+                      run[] = "run -- ";
+    /* The format's own text holds more than its conversions take away. */
+    size_t n = strlen(bash) + strlen(quoted) + strlen(qr) + sizeof format + sizeof run;
     char *s = tm_alloc(n);
-    snprintf(s, n,
-             "#!%s\n# Owned by Termux Muscle; tooling protocol 1.\nexec %s "
-             "tooling %s run current -- %s\"$@\"\n",
-             bash, quoted, qr, claude ? "run -- " : "");
+    snprintf(s, n, format, bash, quoted, qr, claude ? run : "");
     free(bash);
     free(dispatch);
     free(quoted);
@@ -240,7 +258,7 @@ static void hash_memory(const char *s, char hex[TM_SHA256_TEXT_BYTES]) {
 }
 static void copy_regular(const char *source, const char *target, mode_t mode) {
     size_t size;
-    char *data = tm_read_file(source, 32U * 1024U * 1024U, &size);
+    char *data = tm_read_file(source, TOOL_STAGE_MAX_BYTES, &size);
     tm_atomic_write(target, data, size, mode);
     free(data);
 }
@@ -257,7 +275,7 @@ static bool stage_top(const char *s) {
 }
 static void copy_tree(const char *source, const char *destination, const char *relative,
                       json_object *files, size_t *total, unsigned int depth) {
-    if (depth > 16)
+    if (depth > TOOL_STAGE_MAX_DEPTH)
         tm_die("tooling_stage", "Tool source is nested too deeply.");
     DIR *dir = opendir(source);
     if (!dir)
@@ -278,9 +296,9 @@ static void copy_tree(const char *source, const char *destination, const char *r
             copy_tree(src, dst, name, files, total, depth + 1);
             tm_sync_dir(dst);
         } else if (S_ISREG(st.st_mode)) {
-            if (st.st_size < 0 || (uintmax_t)st.st_size > 32U * 1024U * 1024U ||
-                *total + (size_t)st.st_size > 32U * 1024U * 1024U ||
-                json_object_object_length(files) >= 1024)
+            if (st.st_size < 0 || (uintmax_t)st.st_size > TOOL_STAGE_MAX_BYTES ||
+                *total + (size_t)st.st_size > TOOL_STAGE_MAX_BYTES ||
+                json_object_object_length(files) >= TOOL_FILES_MAX)
                 tm_die("tooling_stage", "Staged tooling exceeds its size limit.");
             *total += (size_t)st.st_size;
             mode_t mode =
@@ -409,7 +427,7 @@ static void publish(const char *root, const char *stage, const char *version, co
     tm_directory(canonical, false);
     char *p = tm_path(canonical, "VERSION");
     size_t size;
-    char *text = tm_read_file(p, 128, &size);
+    char *text = tm_read_file(p, STAGED_VERSION_MAX_BYTES, &size);
     free(p);
     while (size && (text[size - 1] == '\n' || text[size - 1] == '\r'))
         text[--size] = 0;
@@ -516,7 +534,7 @@ static void run_tool(const char *root, const char *selector, int argc, char **ar
     tm_regular(script);
     if (access(bash, X_OK))
         tm_die("tooling_shell", "Termux Bash is unavailable at the recorded package prefix.");
-    int inherited = fcntl(fd, F_DUPFD, 10);
+    int inherited = fcntl(fd, F_DUPFD, TM_KEPT_FD_FLOOR);
     if (inherited < 0)
         tm_die("tooling_lease", "Cannot preserve the tooling lease across execution.");
     close(fd);
@@ -539,7 +557,7 @@ static void run_tool(const char *root, const char *selector, int argc, char **ar
 /* Deletion always records inode identity before rename. Recovery does not
  * depend on the .owned.json surviving an interrupted recursive removal. */
 static void remove_children(int fd, unsigned int depth) {
-    if (depth > 32)
+    if (depth > TM_REMOVE_MAX_DEPTH)
         tm_die("tooling_cleanup", "Owned directory nesting is excessive; preserved.");
     int duplicate = dup(fd);
     DIR *dir = duplicate < 0 ? NULL : fdopendir(duplicate);
@@ -770,7 +788,7 @@ static int own_tool_fd(const char *root, const char *id) {
     char *end;
     errno = 0;
     long number = strtol(text, &end, 10);
-    if (errno || !*text || *end || number < 3 || number > INT_MAX)
+    if (errno || !*text || *end || number < TM_INHERITED_FD_MIN || number > INT_MAX)
         tm_die("tooling_lease", "Inherited tooling lease is invalid.");
     char *dir = tool_path(root, id), *p = tm_path(dir, ".lease");
     struct stat a, b;

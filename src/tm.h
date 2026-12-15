@@ -12,6 +12,15 @@
 #define TM_VERSION "0.1.0"
 #endif
 #define TM_METADATA_MAX (1024U * 1024U)
+/* Inherited descriptors. A caller may name any descriptor above the standard
+ * streams (TM_LOCK_FD, TM_TOOL_FD); one kept across exec is moved to
+ * TM_KEPT_FD_FLOOR or above, clear of the 3 to 9 that shells give to
+ * redirections. */
+#define TM_INHERITED_FD_MIN 3
+#define TM_KEPT_FD_FLOOR 10
+/* Owned trees are removed without following links, at most this deep. Every
+ * tree Termux Muscle publishes is shallower. */
+#define TM_REMOVE_MAX_DEPTH 32U
 /* The deepest nesting any metadata parser accepts, in json-c's levels: each
  * object or array is one, and so is a member's scalar value. */
 #define TM_JSON_MAX_DEPTH 32
