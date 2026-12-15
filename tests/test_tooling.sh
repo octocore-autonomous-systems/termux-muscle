@@ -604,9 +604,10 @@ serialize() { "$core" self-update-json "$bootstrap_version" "$next_version" fals
 if serialize "$scratch/binary-transcript" true > /dev/null 2>&1; then fail 'ten serializer arguments accepted'; fi
 if serialize "$scratch/binary-transcript" true - extra > /dev/null 2>&1; then fail 'twelve serializer arguments accepted'; fi
 truncate -s 33554432 "$scratch/cap-transcript"
-serialize "$scratch/cap-transcript" true - > "$scratch/cap-result.json" || fail '32 MiB transcript refused'
-[[ $(stat -c %s "$scratch/cap-result.json") -gt 44739242 ]] || fail '32 MiB transcript was not encoded whole'
-rm -f -- "$scratch/cap-result.json"
+# The encoded result is larger than the 64 MiB file-size bound a self-update
+# runs this suite under, so it is counted through a pipe, not written to a file.
+cap_bytes=$(serialize "$scratch/cap-transcript" true - | wc -c) || fail '32 MiB transcript refused'
+((cap_bytes > 44739242)) || fail '32 MiB transcript was not encoded whole'
 truncate -s 33554433 "$scratch/cap-transcript"
 if serialize "$scratch/cap-transcript" true - > /dev/null 2> "$scratch/cap-error"; then fail 'oversized transcript accepted'; fi
 grep -q 'log_too_large' "$scratch/cap-error" || fail 'oversized transcript refused for another reason'
