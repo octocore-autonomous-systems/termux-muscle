@@ -108,6 +108,36 @@ static void make_elf(unsigned char bytes[768], bool loader, const char *mode) {
         memcpy(bytes + 176, &dynamic, sizeof dynamic);
     }
 }
+/* "program-headers-N" moves the executable's program header table past the
+ * 768-byte image and lists N entries: the three real ones, then empty
+ * PT_NULL entries. N = 0 keeps the three entries but declares none. A
+ * "-last-out-of-bounds" suffix points the last entry past the end of the
+ * file, which only a reader that examines every entry notices. These
+ * counts are written out here, independently of TM_ELF_MAX_PROGRAM_HEADERS,
+ * so that a change to the production limit fails the boundary tests. */
+#define WIDE_TABLE_MAX_ENTRIES 257
+#define WIDE_TABLE_OFFSET 768
+#define REAL_PROGRAM_HEADERS 3
+static size_t widen_program_headers(unsigned char *bytes, unsigned int count,
+                                    bool last_out_of_bounds) {
+    if (count > WIDE_TABLE_MAX_ENTRIES)
+        tm_die("fixture_failed", "Program header count exceeds the fixture table.");
+    unsigned int entries = count > REAL_PROGRAM_HEADERS ? count : REAL_PROGRAM_HEADERS;
+    Elf64_Ehdr header;
+    memcpy(&header, bytes, sizeof header);
+    memset(bytes + WIDE_TABLE_OFFSET, 0, entries * sizeof(Elf64_Phdr));
+    memcpy(bytes + WIDE_TABLE_OFFSET, bytes + header.e_phoff,
+           REAL_PROGRAM_HEADERS * sizeof(Elf64_Phdr));
+    header.e_phoff = WIDE_TABLE_OFFSET;
+    header.e_phnum = (Elf64_Half)count;
+    memcpy(bytes, &header, sizeof header);
+    size_t size = WIDE_TABLE_OFFSET + entries * sizeof(Elf64_Phdr);
+    if (last_out_of_bounds) {
+        Elf64_Phdr last = {.p_type = PT_NULL, .p_offset = size + 1};
+        memcpy(bytes + WIDE_TABLE_OFFSET + (count - 1) * sizeof last, &last, sizeof last);
+    }
+    return size;
+}
 static struct archive *writer(const char *path) {
     struct archive *a = archive_write_new();
     archive_write_add_filter_gzip(a);
@@ -217,12 +247,22 @@ int main(int argc, char **argv) {
         tm_die("invalid_arguments", "Fixture needs an existing directory and scenario.");
     const char *directory = argv[1], *mode = argv[2];
     tm_directory(directory, false);
-    unsigned char binary[768], loader[768];
+    static unsigned char binary[WIDE_TABLE_OFFSET + WIDE_TABLE_MAX_ENTRIES * sizeof(Elf64_Phdr)];
+    unsigned char loader[768];
     make_elf(binary, false, mode);
     make_elf(loader, true, mode);
+    size_t binary_size = 768;
+    if (!strncmp(mode, "program-headers-", 16)) {
+        char *suffix;
+        unsigned int count = (unsigned int)strtoul(mode + 16, &suffix, 10);
+        bool last_out_of_bounds = !strcmp(suffix, "-last-out-of-bounds");
+        if (last_out_of_bounds ? !count : *suffix)
+            tm_die("fixture_failed", "Unknown program header scenario.");
+        binary_size = widen_program_headers(binary, count, last_out_of_bounds);
+    }
     char *binary_path = tm_path(directory, "original-claude"),
          *loader_path = tm_path(directory, "original-loader");
-    tm_atomic_write(binary_path, binary, sizeof binary, 0700);
+    tm_atomic_write(binary_path, binary, binary_size, 0700);
     tm_atomic_write(loader_path, loader, sizeof loader, 0700);
     /* Scenarios named "release-..." take the loader from the archive of an
      * Alpine release, the others from Alpine's musl package. */
@@ -247,9 +287,9 @@ int main(int argc, char **argv) {
         member(a, "package/claude", NULL, 0, "/system/bin/sh");
     if (!strcmp(mode, "parent-link"))
         member(a, "package", NULL, 0, "/tmp");
-    member(a, "package/claude", binary, sizeof binary, NULL);
+    member(a, "package/claude", binary, binary_size, NULL);
     if (!strcmp(mode, "duplicate"))
-        member(a, "./package/claude", binary, sizeof binary, NULL);
+        member(a, "./package/claude", binary, binary_size, NULL);
     if (!strcmp(mode, "manifest-nul")) {
         size_t length = strlen(package_text);
         char *nul_text = tm_alloc(length + 5);

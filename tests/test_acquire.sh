@@ -329,6 +329,10 @@ for refusal in 'BADSIG BAA929FF1A7ECACE x' 'ERRSIG BAA929FF1A7ECACE 1 10 00 1791
     must_fail signature_invalid replay "$goodsig"$'\n'"$validsig"$'\n'"[GNUPG:] $refusal"
 done
 must_fail prerequisites env PATH="$test_work/no-gpgv" "$TM_CORE" acquire-plan "$signed/compatibility.json" 2.1.295 signed "$signed/registry.json" "$signed/manifest.json" "$signed/manifest.json.sig"
+# A verifier exiting 127 cannot be told from one that is not installed; 126,
+# the launcher's setup failure status, still leaves the signature unverified.
+must_fail prerequisites replay "$goodsig"$'\n'"$validsig" 127
+must_fail signature_invalid replay "$goodsig"$'\n'"$validsig" 126
 pass 'only one good signature of the binary manifest by the built-in key is accepted; gpgv is required'
 
 # A genuine signature for a different version does not admit this one, a
@@ -534,6 +538,61 @@ mkdir -- "$valid/spaced native"
 must_fail native_unsupported with_patchelf "$TM_CORE" acquire-extract "$valid/native-plan.json" "$valid/npm.tgz" "$valid/musl.apk" "$valid/spaced native"
 [[ ! -e "$valid/spaced native/payload.json" ]]
 pass 'native preparation needs patchelf, checks the result itself and refuses a path its loader could not name'
+
+# One program header ceiling for both ELF readers. The counts are written out
+# here so that a change to TM_ELF_MAX_PROGRAM_HEADERS fails this test.
+header_rejection="termux-muscle: invalid_elf: Expected a supported little-endian ARM64 ELF payload."
+for count in 0 257; do
+    mode=program-headers-$count
+    fixture "$mode"
+    "$TM_CORE" acquire-plan "$test_work/$mode/compatibility.json" pinned pinned > "$test_work/$mode/plan.json"
+    mkdir -- "$test_work/$mode/release"
+    must_fail invalid_elf "$TM_CORE" acquire-extract "$test_work/$mode/plan.json" "$test_work/$mode/npm.tgz" "$test_work/$mode/musl.apk" "$test_work/$mode/release"
+    [[ $(<"$test_work/rejected.err") == "$header_rejection" ]] || fail "$count program headers rejected for another reason"
+done
+mode=program-headers-256-last-out-of-bounds
+fixture "$mode"
+"$TM_CORE" acquire-plan "$test_work/$mode/compatibility.json" pinned pinned > "$test_work/$mode/plan.json"
+mkdir -- "$test_work/$mode/release"
+must_fail invalid_elf "$TM_CORE" acquire-extract "$test_work/$mode/plan.json" "$test_work/$mode/npm.tgz" "$test_work/$mode/musl.apk" "$test_work/$mode/release"
+[[ $(<"$test_work/rejected.err") == "termux-muscle: invalid_elf: An ELF segment is out of bounds." ]] || fail 'the 256th program header was not examined'
+wide=$test_work/program-headers-256
+fixture program-headers-256
+"$TM_CORE" acquire-plan "$wide/compatibility.json" pinned pinned > "$wide/plan.json"
+mkdir -- "$wide/release"
+"$TM_CORE" acquire-extract "$wide/plan.json" "$wide/npm.tgz" "$wide/musl.apk" "$wide/release" > /dev/null
+cmp -- "$wide/original-claude" "$wide/release/claude"
+"$TM_CORE" acquire-backend "$wide/plan.json" native > "$wide/native-plan.json"
+mkdir -- "$wide/native-release"
+with_patchelf "$TM_CORE" acquire-extract "$wide/native-plan.json" "$wide/npm.tgz" "$wide/musl.apk" "$wide/native-release" > /dev/null
+[[ $("$TM_CORE" json-get "$wide/native-release/payload.json" native.interpreter) == "$wide/native-release/lib/ld-musl-aarch64.so.1" ]]
+# The native reader checks the count again after patchelf: a stand-in that
+# patches and then rewrites e_phnum (2 bytes, little-endian, at offset 56).
+mkdir -- "$test_work/patchelf-count"
+for count in 0 257; do
+    case $count in 0) bytes='\x00\x00' ;; 257) bytes='\x01\x01' ;; esac
+    printf '#!%s\n"%s" "$@" || exit\nprintf "%s" | dd of="$3" bs=1 seek=56 conv=notrunc 2>/dev/null\n' \
+        "$(command -v bash)" "$test_work/tool-bin/patchelf" "$bytes" > "$test_work/patchelf-count/patchelf"
+    chmod 700 "$test_work/patchelf-count/patchelf"
+    mkdir -- "$wide/native-$count"
+    must_fail invalid_elf env PATH="$test_work/patchelf-count:$PATH" "$TM_CORE" acquire-extract "$wide/native-plan.json" "$wide/npm.tgz" "$wide/musl.apk" "$wide/native-$count"
+    [[ $(<"$test_work/rejected.err") == "termux-muscle: invalid_elf: Cannot read the prepared executable's program headers." ]] || fail "native reader accepted $count program headers"
+    [[ ! -e "$wide/native-$count/payload.json" ]]
+done
+pass 'both ELF readers accept 256 program headers, examine every one and reject 0 and 257'
+
+# Child launch statuses: 127 means the tool could not be executed and is a
+# missing prerequisite; a tool that itself exits 127 is indistinguishable.
+# 126, the child's own setup failure, is an ordinary failure.
+for status in 126 127; do
+    tools=$test_work/patchelf-failing
+    printf '#!%s\nexit %s\n' "$(command -v bash)" "$status" > "$tools/patchelf"
+    expected=native_failed; [[ $status != 127 ]] || expected=prerequisites
+    mkdir -- "$valid/child-$status"
+    must_fail "$expected" env PATH="$tools" "$TM_CORE" acquire-extract "$valid/native-plan.json" "$valid/npm.tgz" "$valid/musl.apk" "$valid/child-$status"
+    [[ ! -e "$valid/child-$status/payload.json" ]]
+done
+pass 'patchelf exit 127 reads as a missing tool and 126 as a failure'
 
 # Cache cleanup: the pin and every retained release keep their source archives;
 # archives that nothing retained refers to are removed.

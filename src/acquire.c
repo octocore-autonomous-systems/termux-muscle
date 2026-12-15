@@ -268,20 +268,21 @@ static void verify_signature(const char *manifest, const char *signature) {
         tm_die("signature_failed", "Cannot start signature verification.");
     if (!child) {
         int null = open("/dev/null", O_RDWR | O_CLOEXEC);
-        if (null < 0 || dup2(null, 0) < 0 || dup2(output[1], 1) < 0 || dup2(null, 2) < 0)
-            _exit(126);
+        if (null < 0 || dup2(null, STDIN_FILENO) < 0 || dup2(output[1], STDOUT_FILENO) < 0 ||
+            dup2(null, STDERR_FILENO) < 0)
+            _exit(TM_CHILD_SETUP_FAILED);
         char *arguments[] = {"gpgv",
                              "--homedir",
                              home,
                              "--keyring",
                              key,
-                             "--status-fd",
+                             "--status-fd", /* the pipe, now standard output */
                              "1",
                              (char *)signature,
                              (char *)manifest,
                              NULL};
         execvp(arguments[0], arguments);
-        _exit(127);
+        _exit(TM_CHILD_EXEC_FAILED);
     }
     close(output[1]);
     char status[MAX_SIGNATURE_STATUS + 1];
@@ -307,7 +308,9 @@ static void verify_signature(const char *manifest, const char *signature) {
     unlink(key);
     free(key);
     free(home);
-    if (WIFEXITED(code) && WEXITSTATUS(code) == 127)
+    /* A setup failure, like any other non-zero status, leaves the signature
+     * unverified. */
+    if (WIFEXITED(code) && WEXITSTATUS(code) == TM_CHILD_EXEC_FAILED)
         tm_die("prerequisites", "Signature verification needs gpgv (Termux package: gpgv).");
     rejected = rejected || !WIFEXITED(code) || WEXITSTATUS(code) != 0;
     status[used] = 0;
@@ -683,9 +686,10 @@ static json_object *inspect_elf(const char *path, bool loader) {
         header.e_ident[EI_DATA] != ELFDATA2LSB || header.e_ident[EI_VERSION] != EV_CURRENT ||
         header.e_version != EV_CURRENT || header.e_machine != EM_AARCH64 ||
         (header.e_type != ET_EXEC && header.e_type != ET_DYN) || header.e_ehsize != sizeof header ||
-        header.e_phentsize != sizeof(Elf64_Phdr) || !header.e_phnum || header.e_phnum > 256)
+        header.e_phentsize != sizeof(Elf64_Phdr) || !header.e_phnum ||
+        header.e_phnum > TM_ELF_MAX_PROGRAM_HEADERS)
         tm_die("invalid_elf", "Expected a supported little-endian ARM64 ELF payload.");
-    Elf64_Phdr program[256];
+    Elf64_Phdr program[TM_ELF_MAX_PROGRAM_HEADERS];
     read_at(fd, size, header.e_phoff, program, header.e_phnum * sizeof program[0]);
     unsigned int interpreters = 0, dynamics = 0, loads = 0;
     Elf64_Phdr dynamic = {0};
