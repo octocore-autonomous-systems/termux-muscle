@@ -12,6 +12,8 @@ An independent community project from [Octocore Autonomous Systems](https://gith
 
 [Install](#install) · [Commands](#everyday-use) · [Device matrix](docs/device-compatibility.md) · [Troubleshooting](docs/troubleshooting.md) · [Contribute](CONTRIBUTING.md)
 
+New here? [How Termux Muscle works, in plain words](docs/how-it-works.md): what it installs, how each piece is checked, and what updates do.
+
 ## Why this exists
 
 A Claude Code update can leave Termux with a launcher and no usable binary. Termux Muscle manages that installation boundary and the work that follows:
