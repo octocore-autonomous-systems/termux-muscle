@@ -63,6 +63,10 @@ SH
     printf '#!%s\n' "$host_bash"
     cat <<'SH'
 set -euo pipefail
+# 28, 29, 31 and 32 simulate the helper's own failures (lock_required, a failed
+# startup check, a failed cleanup, no active release); the CLI must report
+# them. The others mean the CLI called the helper in a way it never should.
+bad_reexec=80 unknown_state_action=81 unknown_acquire_field=82 unknown_json_field=83 unknown_operation=84
 printf '%s\n' "$1" >> "$TM_FIXTURE_TRACE/events"
 case $1 in
     root-check) printf '%s\n' "$2" ;;
@@ -77,7 +81,7 @@ case $1 in
         esac
         ;;
     with-lock)
-        [[ $4 == -- ]] || exit 80
+        [[ $4 == -- ]] || exit "$bad_reexec"
         shift 4
         printf '%s\0' "$@" > "$TM_FIXTURE_TRACE/reexec.argv"
         export TM_FIXTURE_LOCK=held
@@ -117,20 +121,20 @@ case $1 in
                 }
                 printf '%s\n' '[]'
                 ;;
-            *) printf 'Unexpected fixture state action: %s\n' "$action" >&2; exit 81 ;;
+            *) printf 'Unexpected fixture state action: %s\n' "$action" >&2; exit "$unknown_state_action" ;;
         esac
         ;;
     acquire-field)
         case $3 in
             version) printf '%s\n' 2.1.270 ;;
-            *) printf 'Unexpected fixture acquire field: %s\n' "$3" >&2; exit 82 ;;
+            *) printf 'Unexpected fixture acquire field: %s\n' "$3" >&2; exit "$unknown_acquire_field" ;;
         esac
         ;;
     json-get)
         case $3 in
             compatibility_status) printf '%s\n' pinned ;;
             version) printf '%s\n' 2.1.270 ;;
-            *) printf 'Unexpected fixture JSON field: %s\n' "$3" >&2; exit 83 ;;
+            *) printf 'Unexpected fixture JSON field: %s\n' "$3" >&2; exit "$unknown_json_field" ;;
         esac
         ;;
     startup-check)
@@ -148,7 +152,7 @@ case $1 in
         printf '%s\0' "${@:3}" > "$TM_FIXTURE_TRACE/backend.argv"
         printf '%s\n' '{"status":"ready","version":"2.1.270"}' ;;
     links) printf '%s\0' "$@" > "$TM_FIXTURE_TRACE/links.argv" ;;
-    *) printf 'Unexpected fixture helper operation: %s\n' "$1" >&2; exit 84 ;;
+    *) printf 'Unexpected fixture helper operation: %s\n' "$1" >&2; exit "$unknown_operation" ;;
 esac
 SH
 } > "$source_dir/libexec/tm-core"
@@ -172,12 +176,15 @@ done
 {
     printf '#!%s\n' "$host_bash"
     # shellcheck disable=SC2016 # Generate literal fixture script source.
+    # A network request here is a failure: the event is checked below and the
+    # status stops the CLI.
     printf '%s\n' 'printf "%s\n" forbidden-network >> "$TM_FIXTURE_TRACE/events"' 'exit 90'
 } > "$guards/curl"
 chmod 700 "$guards/mktemp" "$guards/uname" "$guards/curl"
 ln -s -- "$host_bash" "$prefix/bin/bash"
 ln -s -- "$host_bash" "$prefix/bin/proot"
 
+probe_start_checks=200 probe_start_interval=0.01
 count=0
 pass() { printf 'PASS CLI: %s\n' "$1"; count=$((count + 1)); }
 fail() { printf 'FAIL CLI: %s\n' "$1" >&2; exit 1; }
@@ -189,6 +196,29 @@ expect_argv() {
 }
 has_event() { grep -Fxq -- "$1" "$trace/events"; }
 local_cli() { PATH="$restricted" "$host_bash" "$cli" --root "$root" --prefix "$missing_prefix" "$@"; }
+
+# The helper fixture's contract, written out here: each call the CLI must never
+# make has its own status, each simulated failure its own, and an expected
+# call passes.
+fixture_status() {
+    local status=0
+    TM_FIXTURE_TRACE=$trace "$source_dir/libexec/tm-core" "$@" > /dev/null 2>&1 || status=$?
+    printf '%s' "$status"
+}
+reset_trace
+[[ $(fixture_status with-lock "$root" fd command) == 80 ]] || fail 'fixture re-exec without --'
+[[ $(fixture_status state "$root" unknown) == 81 ]] || fail 'fixture unknown state action'
+[[ $(fixture_status acquire-field "$root" unknown) == 82 ]] || fail 'fixture unknown acquire field'
+[[ $(fixture_status json-get "$root" unknown) == 83 ]] || fail 'fixture unknown JSON field'
+[[ $(fixture_status unknown) == 84 ]] || fail 'fixture unknown operation'
+[[ $(TM_FIXTURE_LOCK='' fixture_status state "$root" assert-lock) == 28 ]] || fail 'fixture lock_required'
+[[ $(TM_FIXTURE_FAIL_PROBE=1 fixture_status startup-check) == 29 ]] || fail 'fixture failed startup check'
+[[ $(TM_FIXTURE_FAIL_CLEANUP=1 fixture_status state "$root" cleanup 2) == 31 ]] || fail 'fixture failed cleanup'
+[[ $(TM_FIXTURE_NO_CURRENT=1 fixture_status state "$root" current) == 32 ]] || fail 'fixture without a release'
+[[ $(fixture_status state "$root" show) == 0 ]] || fail 'fixture refused an expected call'
+status=0; TM_FIXTURE_TRACE=$trace "$guards/curl" https://example.invalid/ > /dev/null 2>&1 || status=$?
+[[ $status == 90 ]] && has_event forbidden-network || fail 'network guard'
+pass 'helper fixture: unexpected calls and simulated failures have their own statuses'
 
 reset_trace
 [[ $(local_cli run --help) == vendor-cli-help ]] || fail 'run --help was consumed by manager'
@@ -414,9 +444,10 @@ for signal in HUP INT TERM; do
         "$(command -v timeout)" --kill-after=1 10 "$host_bash" "$cli" \
         --root "$root" --prefix "$prefix" install > "$trace/signal.out" 2> "$trace/signal.err" &
     controller=$!
-    for ((attempt=0; attempt<200; attempt++)); do
+    # Wait up to 2 s (200 checks, 10 ms apart) for the hung probe to start.
+    for ((attempt = 0; attempt < probe_start_checks; attempt++)); do
         [[ -s $trace/startup.pid ]] && break
-        sleep 0.01
+        sleep "$probe_start_interval"
     done
     read -r probe_pid wrapper_pid < "$trace/startup.pid"
     kill -s "$signal" "$wrapper_pid"

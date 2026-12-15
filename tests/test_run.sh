@@ -87,4 +87,47 @@ for signal in HUP INT TERM; do
 done
 pass
 
+# Redirected progress starts a new line after 60 dots and never prints an
+# empty one; a narrow live status drops the program name first. Written out
+# here, independently of tests/run.sh.
+mkdir -p "$work/wide/tests" "$work/wide/build"
+cp -- "$project/tests/run.sh" "$work/wide/tests/run.sh"
+for programs in 60 61; do
+    rm -f -- "$work/wide/tests"/test_*.sh
+    for ((i = 1; i <= programs; i++)); do printf ':\n' > "$work/wide/tests/test_$(printf '%03d' "$i").sh"; done
+    runner bash "$work/wide/tests/run.sh"
+    ((status == 0)) || fail "runner failed with $programs programs"
+    dots=$(printf '%60s' '' | tr ' ' .)
+    if ((programs == 60)); then expected="$dots"$'\n'"Tests: 60 passed, 0 skipped, 0 failed."
+    else expected="$dots"$'\n.\n'"Tests: 61 passed, 0 skipped, 0 failed."; fi
+    [[ $(< "$work/progress") == "$expected" ]] || fail "progress for $programs programs: $(< "$work/progress")"
+done
+pass
+# A program that exits 77 is skipped, not failed; 78 is a failure.
+rm -f -- "$work/wide/tests"/test_*.sh
+printf ':\n' > "$work/wide/tests/test_1_pass.sh"
+printf 'exit 77\n' > "$work/wide/tests/test_2_skip.sh"
+runner bash "$work/wide/tests/run.sh"
+((status == 0)) || fail "a skipped program failed the runner: $status"
+[[ $(< "$work/progress") == $'.\nTests: 1 passed, 1 skipped, 0 failed.' ]] || fail "skip progress: $(< "$work/progress")"
+grep -q '^PASS: 1 C/shell test programs$' "$work/stdout" || fail 'skip summary'
+printf 'exit 78\n' > "$work/wide/tests/test_2_skip.sh"
+runner bash "$work/wide/tests/run.sh"
+((status == 78)) || fail "a program exiting 78 gave runner status $status"
+pass
+# 2.3 s is long enough for the spinner's four frames, half a second apart.
+runner env TM_SELF_UPDATE_PROGRESS_LIVE=1 PROBE_SLEEP=2.3 COLUMNS=40 bash "$work/tree/tests/run.sh"
+((status == 0)) || fail 'narrow live runner failed'
+for frame in '|' / - '\'; do
+    grep -aqF $'\r'"Running test programs:  $frame 1/2 " "$work/progress" || fail "the spinner never showed $frame"
+done
+grep -aq $'\r''Running test programs:  [|/\\-] 1/2 [0-2]s'$'\033''\[K' "$work/progress" ||
+    fail "a 40-column status did not keep position and time: $(od -c "$work/progress" | head -5)"
+if grep -aq 'test_a_probe.sh' "$work/progress"; then fail 'a 40-column status kept the program name'; fi
+runner env TM_SELF_UPDATE_PROGRESS_LIVE=1 PROBE_SLEEP=1.3 bash -c 'unset COLUMNS; exec bash "$1"' _ "$work/tree/tests/run.sh"
+((status == 0)) || fail 'live runner without COLUMNS failed'
+grep -aq '1/2 test_a_probe.sh' "$work/progress" || fail 'the 80-column default dropped the program name'
+settled 'narrow status'
+pass
+
 printf 'PASS run: isolated tests, unchanged non-terminal progress and live status stopped on success, failure, HUP, INT and TERM (%d groups)\n' "$count"

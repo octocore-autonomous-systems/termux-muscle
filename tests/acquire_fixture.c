@@ -25,8 +25,37 @@ static void platform_field(json_object *obj, const char *key, const char *text) 
     json_object_array_add(array, json_object_new_string(text));
     json_object_object_add(obj, key, array);
 }
-static void make_elf(unsigned char bytes[768], bool loader, const char *mode) {
-    memset(bytes, 0, 768);
+/* The synthetic image: one IMAGE_BYTES file loaded whole at IMAGE_BASE. The
+ * ELF header comes first and the program headers follow it. Then come the
+ * executable's interpreter string, its dynamic table, and its string table,
+ * which begins with the empty string, so the first name is at index 1. The
+ * loader keeps the strings the native backend looks for at LOADER_STRINGS.
+ * These offsets belong to the fixture alone; the production reader finds
+ * everything through the headers. */
+enum image_layout {
+    IMAGE_BYTES = 768,
+    PROGRAM_HEADERS = sizeof(Elf64_Ehdr),
+    INTERPRETER_STRING = 256,
+    DYNAMIC_TABLE = 320,
+    LOADER_STRINGS = 400,
+    STRING_TABLE = 512,
+    FIRST_NAME = 1,
+};
+#define IMAGE_BASE 0x400000
+#define IMAGE_ALIGN 4096 /* one page */
+enum { EXECUTABLE_HEADERS = 3, LOADER_HEADERS = 1, DYNAMIC_ENTRIES = 4 };
+/* The executable's program headers: PT_LOAD, then PT_INTERP, then PT_DYNAMIC. */
+enum {
+    INTERPRETER_HEADER = PROGRAM_HEADERS + sizeof(Elf64_Phdr),
+    DYNAMIC_HEADER = PROGRAM_HEADERS + 2 * sizeof(Elf64_Phdr),
+};
+_Static_assert(PROGRAM_HEADERS + EXECUTABLE_HEADERS * sizeof(Elf64_Phdr) <= INTERPRETER_STRING,
+               "the program headers end before the interpreter string");
+_Static_assert(DYNAMIC_TABLE + (DYNAMIC_ENTRIES + 1) * sizeof(Elf64_Dyn) <= LOADER_STRINGS &&
+                   LOADER_STRINGS < STRING_TABLE && STRING_TABLE < IMAGE_BYTES,
+               "the dynamic table, with one search-path entry, ends before the strings");
+static void make_elf(unsigned char bytes[IMAGE_BYTES], bool loader, const char *mode) {
+    memset(bytes, 0, IMAGE_BYTES);
     Elf64_Ehdr header = {0};
     memcpy(header.e_ident, ELFMAG, SELFMAG);
     header.e_ident[EI_CLASS] = ELFCLASS64;
@@ -36,29 +65,29 @@ static void make_elf(unsigned char bytes[768], bool loader, const char *mode) {
     header.e_machine = (!loader && !strcmp(mode, "wrong-arch")) ? EM_X86_64 : EM_AARCH64;
     header.e_version = EV_CURRENT;
     header.e_ehsize = sizeof header;
-    header.e_phoff = 64;
+    header.e_phoff = PROGRAM_HEADERS;
     header.e_phentsize = sizeof(Elf64_Phdr);
-    header.e_phnum = loader ? 1 : 3;
+    header.e_phnum = loader ? LOADER_HEADERS : EXECUTABLE_HEADERS;
     memcpy(bytes, &header, sizeof header);
     Elf64_Phdr load = {.p_type = PT_LOAD,
                        .p_flags = PF_R | PF_X,
-                       .p_vaddr = 0x400000,
-                       .p_filesz = 768,
-                       .p_memsz = 768,
-                       .p_align = 4096};
+                       .p_vaddr = IMAGE_BASE,
+                       .p_filesz = IMAGE_BYTES,
+                       .p_memsz = IMAGE_BYTES,
+                       .p_align = IMAGE_ALIGN};
     if (!loader && !strcmp(mode, "wrong-load-size"))
-        load.p_memsz = 767;
+        load.p_memsz = IMAGE_BYTES - 1;
     if (!loader && !strcmp(mode, "wrong-load-range"))
         load.p_memsz = UINT64_MAX;
     if (loader && !strcmp(mode, "loader-no-load"))
         load.p_type = PT_NOTE;
-    memcpy(bytes + 64, &load, sizeof load);
+    memcpy(bytes + PROGRAM_HEADERS, &load, sizeof load);
     if (loader) {
         /* The constants the native backend configures, as a real loader has them. */
-        size_t offset = 400;
+        size_t offset = LOADER_STRINGS;
         const char *constants[] = {"/etc/resolv.conf", "LD_PRELOAD", "LD_LIBRARY_PATH",
                                    "/etc/resolv.conf"};
-        for (size_t i = 0; i < 4; i++) {
+        for (size_t i = 0; i < sizeof constants / sizeof constants[0]; i++) {
             if ((i == 1 && !strcmp(mode, "native-missing-setting")) ||
                 (i == 3 && strcmp(mode, "native-duplicate-setting")))
                 continue;
@@ -72,40 +101,42 @@ static void make_elf(unsigned char bytes[768], bool loader, const char *mode) {
     const char *needed = !strcmp(mode, "wrong-dependency") ? "libunavailable.so" : LIBC;
     Elf64_Phdr interp = {.p_type = PT_INTERP,
                          .p_flags = PF_R,
-                         .p_offset = 256,
+                         .p_offset = INTERPRETER_STRING,
                          .p_filesz = strlen(interpreter) + 1,
                          .p_memsz = strlen(interpreter) + 1,
                          .p_align = 1};
     Elf64_Phdr dynamic = {.p_type = PT_DYNAMIC,
                           .p_flags = PF_R,
-                          .p_offset = 320,
-                          .p_filesz = 64,
-                          .p_memsz = 64,
-                          .p_align = 8};
-    memcpy(bytes + 120, &interp, sizeof interp);
-    memcpy(bytes + 176, &dynamic, sizeof dynamic);
-    memcpy(bytes + 256, interpreter, strlen(interpreter) + 1);
-    memcpy(bytes + 513, needed, strlen(needed) + 1);
-    Elf64_Dyn values[4] = {{.d_tag = DT_NEEDED, .d_un.d_val = 1},
-                           {.d_tag = DT_STRTAB, .d_un.d_ptr = 0x400200},
-                           {.d_tag = DT_STRSZ, .d_un.d_val = strlen(needed) + 2},
-                           {.d_tag = DT_NULL}};
-    memcpy(bytes + 320, values, sizeof values);
+                          .p_offset = DYNAMIC_TABLE,
+                          .p_filesz = DYNAMIC_ENTRIES * sizeof(Elf64_Dyn),
+                          .p_memsz = DYNAMIC_ENTRIES * sizeof(Elf64_Dyn),
+                          .p_align = sizeof(Elf64_Xword)};
+    memcpy(bytes + INTERPRETER_HEADER, &interp, sizeof interp);
+    memcpy(bytes + DYNAMIC_HEADER, &dynamic, sizeof dynamic);
+    memcpy(bytes + INTERPRETER_STRING, interpreter, strlen(interpreter) + 1);
+    memcpy(bytes + STRING_TABLE + FIRST_NAME, needed, strlen(needed) + 1);
+    /* The string table holds its leading empty string, the name and its NUL. */
+    Elf64_Dyn values[DYNAMIC_ENTRIES] = {
+        {.d_tag = DT_NEEDED, .d_un.d_val = FIRST_NAME},
+        {.d_tag = DT_STRTAB, .d_un.d_ptr = IMAGE_BASE + STRING_TABLE},
+        {.d_tag = DT_STRSZ, .d_un.d_val = FIRST_NAME + strlen(needed) + 1},
+        {.d_tag = DT_NULL}};
+    memcpy(bytes + DYNAMIC_TABLE, values, sizeof values);
     if (!strcmp(mode, "rpath-first") || !strcmp(mode, "runpath-first") ||
         !strcmp(mode, "wrong-searchpath-first")) {
-        Elf64_Dyn reordered[5] = {
+        Elf64_Dyn reordered[DYNAMIC_ENTRIES + 1] = {
             {.d_tag = !strcmp(mode, "runpath-first") ? DT_RUNPATH : DT_RPATH, .d_un.d_val = 0}};
         memcpy(reordered + 1, values, sizeof values);
         if (!strcmp(mode, "wrong-searchpath-first")) {
             const char path[] = "$ORIGIN/../outside";
-            size_t index = strlen(needed) + 2;
-            memcpy(bytes + 512 + index, path, sizeof path);
+            size_t index = FIRST_NAME + strlen(needed) + 1;
+            memcpy(bytes + STRING_TABLE + index, path, sizeof path);
             reordered[0].d_un.d_val = index;
             reordered[3].d_un.d_val = index + sizeof path;
         }
-        memcpy(bytes + 320, reordered, sizeof reordered);
+        memcpy(bytes + DYNAMIC_TABLE, reordered, sizeof reordered);
         dynamic.p_filesz = dynamic.p_memsz = sizeof reordered;
-        memcpy(bytes + 176, &dynamic, sizeof dynamic);
+        memcpy(bytes + DYNAMIC_HEADER, &dynamic, sizeof dynamic);
     }
 }
 /* "program-headers-N" moves the executable's program header table past the
@@ -116,8 +147,8 @@ static void make_elf(unsigned char bytes[768], bool loader, const char *mode) {
  * counts are written out here, independently of TM_ELF_MAX_PROGRAM_HEADERS,
  * so that a change to the production limit fails the boundary tests. */
 #define WIDE_TABLE_MAX_ENTRIES 257
-#define WIDE_TABLE_OFFSET 768
-#define REAL_PROGRAM_HEADERS 3
+#define WIDE_TABLE_OFFSET IMAGE_BYTES
+#define REAL_PROGRAM_HEADERS EXECUTABLE_HEADERS
 static size_t widen_program_headers(unsigned char *bytes, unsigned int count,
                                     bool last_out_of_bounds) {
     if (count > WIDE_TABLE_MAX_ENTRIES)
@@ -142,15 +173,19 @@ static size_t widen_program_headers(unsigned char *bytes, unsigned int count,
  * 768-byte image. "dynamic-references-N" lists one DT_NEEDED and N - 1
  * empty DT_RPATH entries; the others break the table's structure. Counts
  * are written out here, independently of src/acquire.c. */
-#define DYNAMIC_TABLE_OFFSET 768
+#define DYNAMIC_TABLE_OFFSET IMAGE_BYTES
+/* Room for "references-37": its 37 entries and the three that close the table. */
+#define REWRITTEN_DYNAMIC_ENTRIES 40
 static size_t rewrite_dynamic(unsigned char *bytes, const char *scenario) {
-    Elf64_Dyn table[40];
+    Elf64_Dyn table[REWRITTEN_DYNAMIC_ENTRIES];
     size_t n = 0, extra_bytes = 0;
-    Elf64_Dyn needed = {.d_tag = DT_NEEDED, .d_un.d_val = 1},
-              strtab = {.d_tag = DT_STRTAB, .d_un.d_ptr = 0x400200},
-              strsz = {.d_tag = DT_STRSZ, .d_un.d_val = strlen(LIBC) + 2}, end = {.d_tag = DT_NULL};
-    if (!strncmp(scenario, "references-", 11)) {
-        unsigned long references = strtoul(scenario + 11, NULL, 10);
+    Elf64_Dyn needed = {.d_tag = DT_NEEDED, .d_un.d_val = FIRST_NAME},
+              strtab = {.d_tag = DT_STRTAB, .d_un.d_ptr = IMAGE_BASE + STRING_TABLE},
+              strsz = {.d_tag = DT_STRSZ, .d_un.d_val = FIRST_NAME + strlen(LIBC) + 1},
+              end = {.d_tag = DT_NULL};
+    static const char references_prefix[] = "references-";
+    if (!strncmp(scenario, references_prefix, sizeof references_prefix - 1)) {
+        unsigned long references = strtoul(scenario + sizeof references_prefix - 1, NULL, 10);
         if (!references || references + 3 > sizeof table / sizeof table[0])
             tm_die("fixture_failed", "Unsupported dynamic reference count.");
         table[n++] = needed;
@@ -181,10 +216,10 @@ static size_t rewrite_dynamic(unsigned char *bytes, const char *scenario) {
     memset(bytes + DYNAMIC_TABLE_OFFSET, 0, size);
     memcpy(bytes + DYNAMIC_TABLE_OFFSET, table, n * sizeof table[0]);
     Elf64_Phdr dynamic;
-    memcpy(&dynamic, bytes + 176, sizeof dynamic);
+    memcpy(&dynamic, bytes + DYNAMIC_HEADER, sizeof dynamic);
     dynamic.p_offset = DYNAMIC_TABLE_OFFSET;
     dynamic.p_filesz = dynamic.p_memsz = size;
-    memcpy(bytes + 176, &dynamic, sizeof dynamic);
+    memcpy(bytes + DYNAMIC_HEADER, &dynamic, sizeof dynamic);
     return DYNAMIC_TABLE_OFFSET + size;
 }
 static struct archive *writer(const char *path) {
@@ -272,6 +307,10 @@ static void append_file(FILE *out, const char *path) {
     if (ferror(in) || fclose(in))
         tm_die("fixture_failed", "Cannot finish archive fragment.");
 }
+/* Decodes to 769 MiB, 1 MiB past the decoded-archive limit, written out here
+ * independently of src/acquire.c. Written in 64 KiB blocks, so it is a
+ * whole number of them. */
+#define PADDING_BYTES (769ULL * 1024 * 1024)
 static void padding_archive(const char *path) {
     struct archive *a = archive_write_new();
     archive_write_add_filter_gzip(a);
@@ -281,11 +320,11 @@ static void padding_archive(const char *path) {
     struct archive_entry *entry = archive_entry_new();
     archive_entry_set_pathname(entry, "padding");
     archive_entry_set_filetype(entry, AE_IFREG);
-    archive_entry_set_size(entry, 769LL * 1024 * 1024);
+    archive_entry_set_size(entry, (la_int64_t)PADDING_BYTES);
     if (archive_write_header(a, entry) != ARCHIVE_OK)
         tm_die("fixture_failed", "Cannot create padding header.");
     unsigned char zeros[65536] = {0};
-    for (size_t i = 0; i < (769ULL * 1024 * 1024) / sizeof zeros; i++)
+    for (size_t i = 0; i < PADDING_BYTES / sizeof zeros; i++)
         if (archive_write_data(a, zeros, sizeof zeros) != sizeof zeros)
             tm_die("fixture_failed", "Cannot write padding fixture.");
     archive_entry_free(entry);
@@ -297,20 +336,21 @@ int main(int argc, char **argv) {
     const char *directory = argv[1], *mode = argv[2];
     tm_directory(directory, false);
     static unsigned char binary[WIDE_TABLE_OFFSET + WIDE_TABLE_MAX_ENTRIES * sizeof(Elf64_Phdr)];
-    unsigned char loader[768];
+    unsigned char loader[IMAGE_BYTES];
     make_elf(binary, false, mode);
     make_elf(loader, true, mode);
-    size_t binary_size = 768;
-    if (!strncmp(mode, "program-headers-", 16)) {
+    size_t binary_size = IMAGE_BYTES;
+    static const char headers_prefix[] = "program-headers-", dynamic_prefix[] = "dynamic-";
+    if (!strncmp(mode, headers_prefix, sizeof headers_prefix - 1)) {
         char *suffix;
-        unsigned int count = (unsigned int)strtoul(mode + 16, &suffix, 10);
+        unsigned int count = (unsigned int)strtoul(mode + sizeof headers_prefix - 1, &suffix, 10);
         bool last_out_of_bounds = !strcmp(suffix, "-last-out-of-bounds");
         if (last_out_of_bounds ? !count : *suffix)
             tm_die("fixture_failed", "Unknown program header scenario.");
         binary_size = widen_program_headers(binary, count, last_out_of_bounds);
     }
-    if (!strncmp(mode, "dynamic-", 8))
-        binary_size = rewrite_dynamic(binary, mode + 8);
+    if (!strncmp(mode, dynamic_prefix, sizeof dynamic_prefix - 1))
+        binary_size = rewrite_dynamic(binary, mode + sizeof dynamic_prefix - 1);
     char *binary_path = tm_path(directory, "original-claude"),
          *loader_path = tm_path(directory, "original-loader");
     tm_atomic_write(binary_path, binary, binary_size, 0700);
@@ -339,9 +379,12 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "parent-link"))
         member(a, "package", NULL, 0, "/tmp");
     /* "entries-N" fills the package to N archive entries in all. */
-    if (!strncmp(mode, "entries-", 8))
-        for (unsigned long i = 3, total = strtoul(mode + 8, NULL, 10); i < total; i++) {
-            char filler[64];
+    static const char entries_prefix[] = "entries-";
+    if (!strncmp(mode, entries_prefix, sizeof entries_prefix - 1))
+        for (unsigned long i = 3, total = strtoul(mode + sizeof entries_prefix - 1, NULL, 10);
+             i < total; i++) {
+            /* The member name and any decimal unsigned long, with room to spare. */
+            char filler[sizeof "package/filler-" + 3 * sizeof(unsigned long)];
             snprintf(filler, sizeof filler, "package/filler-%lu", i);
             member(a, filler, "", 0, NULL);
         }
@@ -399,7 +442,8 @@ int main(int argc, char **argv) {
         if (stat(npm_path, &st) || truncate(npm_path, st.st_size - 9))
             tm_die("fixture_failed", "Cannot truncate source fixture.");
     }
-    char binary_hash[65], loader_hash[65], apk_hash[65], configured_hash[65];
+    char binary_hash[TM_SHA256_TEXT_BYTES], loader_hash[TM_SHA256_TEXT_BYTES],
+        apk_hash[TM_SHA256_TEXT_BYTES], configured_hash[TM_SHA256_TEXT_BYTES];
     tm_sha256(binary_path, binary_hash);
     tm_sha256(loader_path, loader_hash);
     tm_sha256(apk_path, apk_hash);
@@ -420,11 +464,12 @@ int main(int argc, char **argv) {
     tm_atomic_write(configured_path, configured, sizeof configured, 0700);
     tm_sha256(configured_path, configured_hash);
     free(configured_path);
-    unsigned char digest[EVP_MAX_MD_SIZE], encoded[89];
+    /* EVP_EncodeBlock writes the Base64 text and a NUL. */
+    unsigned char digest[EVP_MAX_MD_SIZE], encoded[TM_SHA512_BASE64_CHARS + 1];
     unsigned int length;
     tm_digest(npm_path, "sha512", digest, &length);
     EVP_EncodeBlock(encoded, digest, (int)length);
-    char integrity[96];
+    char integrity[sizeof "sha512-" + TM_SHA512_BASE64_CHARS];
     snprintf(integrity, sizeof integrity, "sha512-%s", encoded);
     json_object *manifest = json_object_new_object(), *claude = json_object_new_object(),
                 *musl = json_object_new_object();

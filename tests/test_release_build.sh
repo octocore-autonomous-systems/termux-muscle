@@ -31,10 +31,13 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$source/bin/termux-muscle"
 printf '# shell fixture\n' > "$source/lib/fixture.sh"
 printf '#!%s\n' "$(command -v bash)" > "$source/tests/mock-core.sh"
 cat >> "$source/tests/mock-core.sh" <<'CORE'
+# 42 simulates a release gate refusal, which the build must stop on; 99 is a
+# request the build never makes.
+gate_refused=42 unexpected_request=99
 case "$1" in
-    release-check) [[ -f "$2/compatibility/approved.json" ]] || { printf 'release evidence missing\n' >&2; exit 42; };;
+    release-check) [[ -f "$2/compatibility/approved.json" ]] || { printf 'release evidence missing\n' >&2; exit "$gate_refused"; };;
     release-notes) printf '# Termux Muscle %s\n\nClaude Code: 2.1.270. Fixture release notes.\n' "$(cat "$2/VERSION")";;
-    *) exit 99;;
+    *) exit "$unexpected_request";;
 esac
 CORE
 cat > "$source/Makefile" <<'MAKE'
@@ -52,6 +55,17 @@ run_build() {
     set -e
 }
 passed() { ((count += 1)); }
+# The mock helper's contract, written out here.
+: > "$work/error"
+mkdir -p "$work/no-evidence"
+status=0; bash "$source/tests/mock-core.sh" unexpected > /dev/null 2>&1 || status=$?
+[[ $status == 99 ]] || fail "mock helper: an unexpected request exited $status"
+status=0; bash "$source/tests/mock-core.sh" release-check "$work/no-evidence" > /dev/null 2>&1 || status=$?
+[[ $status == 42 ]] || fail "mock helper: a refused gate exited $status"
+mkdir -p "$work/no-evidence/compatibility"; : > "$work/no-evidence/compatibility/approved.json"
+bash "$source/tests/mock-core.sh" release-check "$work/no-evidence" > /dev/null 2>&1 || fail 'mock helper: a passing gate failed'
+rm -rf -- "$work/no-evidence"
+passed
 run_build
 [[ $status == 0 ]] || fail 'development build failed'
 asset="termux-muscle-$fixture_version.tar.gz"

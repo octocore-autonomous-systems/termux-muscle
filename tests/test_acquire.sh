@@ -186,7 +186,11 @@ mkdir -- "$test_work/mock-bin"
 printf '#!%s\n' "$(command -v bash)" > "$test_work/mock-bin/curl"
 cat >> "$test_work/mock-bin/curl" <<'MOCK'
 set -euo pipefail
-[[ $1 == -q ]] || exit 40
+# This mock's own statuses mean acquisition asked for something it must never
+# ask; the test that sees one fails. 22 (HTTP error) and 63 (larger than
+# --max-filesize) are curl's own, the failures acquisition must handle.
+unread_config=40 insecure_option=41 unknown_url=42 wrong_connect_timeout=43 retry_option=44
+[[ $1 == -q ]] || exit "$unread_config"
 printf '%s\n' "$*" >> "$TM_TEST_CURL_LOG.args"
 output='' url='' maximum='' protocol='' deadline=''
 while (( $# )); do
@@ -195,11 +199,11 @@ while (( $# )); do
         --max-filesize) maximum=$2; shift 2 ;;
         --proto) protocol=$2; shift 2 ;;
         --max-time) deadline=$2; shift 2 ;;
-        --connect-timeout) [[ $2 == 15 ]] || exit 43; shift 2 ;;
+        --connect-timeout) [[ $2 == 15 ]] || exit "$wrong_connect_timeout"; shift 2 ;;
         --write-out) shift 2 ;;
-        --retry|--retry-max-time) exit 44 ;;
+        --retry|--retry-max-time) exit "$retry_option" ;;
         --) url=$2; shift 2 ;;
-        -L|--location|-k|--insecure) exit 41 ;;
+        -L|--location|-k|--insecure) exit "$insecure_option" ;;
         *) shift ;;
     esac
 done
@@ -223,7 +227,7 @@ case $url in
     https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64-musl/-/claude-code-linux-arm64-musl-*.tgz) input=$TM_TEST_SOURCE/npm.tgz ;;
     https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/musl-1.2.6-r2.apk) input=$TM_TEST_SOURCE/musl.apk ;;
     https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz) input=$TM_TEST_SOURCE/alpine-minirootfs.tar.gz ;;
-    *) exit 42 ;;
+    *) exit "$unknown_url" ;;
 esac
 # Like curl, refuse a body larger than --max-filesize (exit 63).
 (($(wc -c < "$input") <= maximum)) || exit 63
@@ -234,6 +238,22 @@ printf '%s' "${TM_TEST_HTTP:-200}"
 MOCK
 chmod 700 "$test_work/mock-bin/curl"
 export PATH="$test_work/mock-bin:$PATH" TM_TEST_CURL_LOG="$test_work/curl.log" TM_TEST_SOURCE="$valid"
+# The mock's contract, written out here: each request acquisition must never
+# make has its own status, and an expected request passes.
+mock_status() { local status=0; "$test_work/mock-bin/curl" "$@" > /dev/null 2>&1 || status=$?; printf '%s' "$status"; }
+mock_url=https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64-musl/-/claude-code-linux-arm64-musl-2.1.270.tgz
+[[ $(mock_status --proto =https -- "$mock_url") == 40 ]] || fail 'curl mock without -q'
+[[ $(mock_status -q -L -- "$mock_url") == 41 ]] || fail 'curl mock with --location'
+[[ $(mock_status -q --proto =https --max-time 180 --max-filesize 1 -- https://example.invalid/) == 42 ]] || fail 'curl mock with an unknown URL'
+[[ $(mock_status -q --connect-timeout 5 -- "$mock_url") == 43 ]] || fail 'curl mock with another connect timeout'
+[[ $(mock_status -q --retry 2 -- "$mock_url") == 44 ]] || fail 'curl mock with --retry'
+[[ $(mock_status -q --proto =https --max-time 180 --max-filesize 1 --output "$test_work/mock-out" -- "$mock_url") == 63 ]] ||
+    fail 'curl mock past --max-filesize'
+[[ $(mock_status -q --proto =https --max-time 180 --max-filesize 1073741824 --output "$test_work/mock-out" -- "$mock_url") == 0 ]] ||
+    fail 'curl mock refused an expected request'
+cmp -- "$valid/npm.tgz" "$test_work/mock-out" || fail 'curl mock served the wrong document'
+rm -f -- "$test_work/mock-out" "$TM_TEST_CURL_LOG" "$TM_TEST_CURL_LOG.args"
+pass 'curl mock: unexpected requests have their own statuses, and an expected one passes'
 mkdir -- "$test_work/online" "$test_work/cache"
 tm_acquire "$test_work/online" "$test_work/cache" "$valid/compatibility.json" pinned pinned false > "$test_work/online-result.json"
 mapfile -t requests < "$TM_TEST_CURL_LOG"

@@ -28,6 +28,10 @@ chmod +x "$mock_bin/timeout"
 printf '#!%s\n' "$bash_path" > "$work/mock"
 cat >> "$work/mock" <<'MOCK'
 set -eu
+# A tool the installer must not run exits unexpected_tool. A failing make
+# target exits make_failed (any nonzero status means a failed build), and
+# curl's own 22 and 63 are what the installer must handle.
+unexpected_tool=99 make_failed=47
 case "${0##*/}" in
     uname) if [[ "$1" == -m ]]; then printf '%s\n' "${MOCK_ARCH:-aarch64}"; else printf '%s\n' "${MOCK_OS:-Linux}"; fi;;
     getprop) printf '%s\n' "${MOCK_SDK-36}";;
@@ -52,20 +56,29 @@ case "${0##*/}" in
     make)
         source=$2; target=${!#}; printf '%s\n' "$target" >> "$MOCK_WORK/make.log"
         if [[ -n "${MOCK_MAKE_SLEEP:-}" && "$target" == all ]]; then sleep "$MOCK_MAKE_SLEEP"; fi
-        [[ "${MOCK_MAKE_FAIL:-}" != "$target" ]] || exit 47
+        [[ "${MOCK_MAKE_FAIL:-}" != "$target" ]] || exit "$make_failed"
         mkdir -p "$source/build"
         printf '#!/bin/sh\nexit 0\n' > "$source/build/tm-core"
         chmod +x "$source/build/tm-core";;
     proot|patchelf|rg|gpgv|cc|man) :;;
-    *) exit 99;;
+    *) exit "$unexpected_tool";;
 esac
 MOCK
 chmod +x "$work/mock"
 for tool in uname getprop pkg-config curl pkg make proot patchelf rg gpgv cc man; do ln -s "$work/mock" "$mock_bin/$tool"; done
+# The mock's contract, written out here.
+ln -s "$work/mock" "$work/unexpected-tool"
+status=0; "$work/unexpected-tool" > /dev/null 2>&1 || status=$?
+[[ $status == 99 ]] || { printf "FAIL bootstrap: unexpected tool exited %s\n" "$status" >&2; exit 1; }
+rm -- "$work/unexpected-tool"
+status=0; mkdir -p "$work/make-probe"; MOCK_WORK=$work MOCK_MAKE_FAIL=all "$mock_bin/make" -C "$work/make-probe" all > /dev/null 2>&1 || status=$?
+[[ $status == 47 ]] || { printf "FAIL bootstrap: failing make target exited %s\n" "$status" >&2; exit 1; }
+rm -rf -- "$work/make-probe" "$work/make.log"
 fixture="$work/fixture/termux-muscle-0.1.0"
 mkdir -p "$fixture/bin" "$fixture/src"
 mkdir -p "$fixture/.githooks"
 printf 'BasedOnStyle: LLVM\n' > "$fixture/.clang-format"
+# The installer never runs a repository hook; this one would fail if it did.
 printf '#!/bin/sh\nexit 99\n' > "$fixture/.githooks/pre-commit"
 printf '0.1.0\n' > "$fixture/VERSION"
 printf 'all:\n\t@true\ncheck:\n\t@true\n' > "$fixture/Makefile"

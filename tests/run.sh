@@ -35,6 +35,14 @@ failed=0
 progress_count=0
 # The installer has already printed this prefix; live redraws repeat it.
 line='Running test programs: '
+# Without a terminal size, live status assumes COLUMNS or 80 columns. The
+# spinner moves every half second. Redirected progress starts a new line after
+# every 60 dots.
+default_columns=80
+tick_seconds=0.5
+dots_per_line=60
+# A test program that exits 77 was skipped (the Automake convention).
+skip_status=77
 ticker=
 runner=$$
 columns() {
@@ -42,7 +50,7 @@ columns() {
     if size=$(stty size <&3 2>/dev/null) && [[ $size =~ ^[0-9]+\ ([1-9][0-9]*)$ ]]; then
         printf '%s\n' "${BASH_REMATCH[1]}"
     else
-        printf '%s\n' "${COLUMNS:-80}"
+        printf '%s\n' "${COLUMNS:-$default_columns}"
     fi
 }
 live_draw() {
@@ -63,8 +71,8 @@ live_start() {
         while kill -0 "$runner" 2>/dev/null; do
             printf -v now '%(%s)T' -1
             live_draw "${frames:frame:1}" "$index" "$name" $((now - started)) || exit 0
-            frame=$(((frame + 1) % 4))
-            sleep 0.5 || exit 0
+            frame=$(((frame + 1) % ${#frames}))
+            sleep "$tick_seconds" || exit 0
         done
     ) &
     ticker=$!
@@ -94,13 +102,13 @@ progress_result() {
             fi
             printf '.' >&3
             ((progress_count += 1))
-            if ((progress_count % 60 == 0)); then printf '\n' >&3; fi
+            if ((progress_count % dots_per_line == 0)); then printf '\n' >&3; fi
             ;;
         failed)
             if ((live)); then
                 [[ -z $line ]] || printf '\n' >&3
                 line=''
-            elif ((progress_count == 0 || progress_count % 60 != 0)); then
+            elif ((progress_count == 0 || progress_count % dots_per_line != 0)); then
                 printf '\n' >&3
             fi
             printf 'Tests: %d passed, %d skipped, %d failed.\n' "$count" "$skipped" "$failed" >&3
@@ -118,7 +126,7 @@ run_program() {
     else
         status=$?
         live_stop
-        if ((status == 77)); then
+        if ((status == skip_status)); then
             ((skipped += 1))
             return 0
         fi
@@ -146,7 +154,7 @@ done
 if [[ $progress_mode == concise ]]; then
     if ((live)); then
         [[ -z $line ]] || printf '\n' >&3
-    elif ((progress_count % 60 != 0)); then
+    elif ((progress_count % dots_per_line != 0)); then
         printf '\n' >&3
     fi
     printf 'Tests: %d passed, %d skipped, %d failed.\n' "$count" "$skipped" "$failed" >&3
