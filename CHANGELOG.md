@@ -1,5 +1,13 @@
 # Changes
 
+## 0.24.3
+
+- Fix `termux-muscle self-update` to 0.24.2, which failed in its local test stage. A transcript test wrote a file larger than the 64 MiB limit self-update applies while testing; it now counts that output through a pipe.
+- Run the test suite under the same 64 MiB file-size limit in `make check` and CI, so tests run under the same conditions as a self-update.
+- Keep the Claude Code pin at 2.1.347. The musl pin, outputs, formats and runtime behavior are unchanged.
+
+Fresh device and authenticated tool acceptance for this release is pending.
+
 ## 0.24.2
 
 - Name the limits, layouts and statuses that the C source repeated as bare numbers: ELF, archive, digest, metadata, transcript, transfer, storage, release-gate and command-layout limits, child and probe statuses, standard descriptors and probe budgets. Each changed threshold is tested on both sides.
