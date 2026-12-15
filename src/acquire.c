@@ -62,23 +62,28 @@ static char *tarball_url(const char *version) {
     snprintf(value, 256, REGISTRY PACKAGE "/-/claude-code-linux-arm64-musl-%s.tgz", version);
     return value;
 }
-static void sri_hex(const char *integrity, char out[129]) {
-    if (!integrity || strlen(integrity) != 95 || strncmp(integrity, "sha512-", 7) ||
-        strcmp(integrity + 93, "=="))
+/* An npm SHA-512 integrity value as the hex digest that names its cache file. */
+static void sri_hex(const char *integrity, char out[TM_SHA512_TEXT_BYTES]) {
+    const size_t padding_at = TM_SRI_SHA512_CHARS - TM_SHA512_BASE64_PADDING;
+    if (!integrity || strlen(integrity) != TM_SRI_SHA512_CHARS ||
+        strncmp(integrity, TM_SRI_SHA512_PREFIX, TM_SRI_PREFIX_CHARS) ||
+        strcmp(integrity + padding_at, "=="))
         tm_die("invalid_integrity", "The npm source needs its canonical SHA-512 integrity value.");
-    for (size_t i = 7; i < 93; i++) {
+    const char *encoded = integrity + TM_SRI_PREFIX_CHARS;
+    for (size_t i = TM_SRI_PREFIX_CHARS; i < padding_at; i++) {
         unsigned char c = (unsigned char)integrity[i];
         if (!(isalnum(c) || c == '+' || c == '/'))
             tm_die("invalid_integrity", "The npm SHA-512 integrity encoding is invalid.");
     }
-    unsigned char bytes[68];
-    if (EVP_DecodeBlock(bytes, (const unsigned char *)integrity + 7, 88) != 66)
+    unsigned char bytes[TM_SHA512_BASE64_DECODED_BYTES];
+    if (EVP_DecodeBlock(bytes, (const unsigned char *)encoded, TM_SHA512_BASE64_CHARS) !=
+        TM_SHA512_BASE64_DECODED_BYTES)
         tm_die("invalid_integrity", "Cannot decode the npm SHA-512 integrity value.");
-    unsigned char canonical[89];
-    EVP_EncodeBlock(canonical, bytes, 64);
-    if (strcmp((const char *)canonical, integrity + 7))
+    unsigned char canonical[TM_SHA512_BASE64_CHARS + 1];
+    EVP_EncodeBlock(canonical, bytes, SHA512_DIGEST_LENGTH);
+    if (strcmp((const char *)canonical, encoded))
         tm_die("invalid_integrity", "The npm SHA-512 integrity encoding is not canonical.");
-    for (size_t i = 0; i < 64; i++)
+    for (size_t i = 0; i < SHA512_DIGEST_LENGTH; i++)
         snprintf(out + i * 2, 3, "%02x", bytes[i]);
 }
 static json_object *claude_source(json_object *source, bool require_binary) {
@@ -88,15 +93,15 @@ static json_object *claude_source(json_object *source, bool require_binary) {
     const char *integrity = tm_json_string(source, "integrity");
     const char *hash = tm_json_optional_string(source, "binary_sha256");
     const char *signed_manifest = tm_json_optional_string(source, "signed_manifest_sha256");
-    char *expected = tarball_url(version), decoded[129];
+    char *expected = tarball_url(version), decoded[TM_SHA512_TEXT_BYTES];
     if (strcmp(package, PACKAGE) || strcmp(url, expected))
         tm_die("invalid_source",
                "The source must be the exact official ARM64 musl npm package URL.");
     free(expected);
     sri_hex(integrity, decoded);
-    if ((hash && !tm_hex_valid(hash, 64)) || (require_binary && !hash))
+    if ((hash && !tm_hex_valid(hash, TM_SHA256_HEX_CHARS)) || (require_binary && !hash))
         tm_die("invalid_integrity", "The project pin needs a valid original-binary SHA-256.");
-    if (signed_manifest && (!hash || !tm_hex_valid(signed_manifest, 64)))
+    if (signed_manifest && (!hash || !tm_hex_valid(signed_manifest, TM_SHA256_HEX_CHARS)))
         tm_die("invalid_integrity", "A signed release needs its manifest and executable digests.");
     json_object *out = json_object_new_object();
     add_string(out, "version", version);
@@ -123,13 +128,13 @@ static json_object *musl_source(json_object *source) {
     const char *hash = tm_json_string(source, "sha256");
     const char *loader_hash = tm_json_string(source, "loader_sha256");
     const char *native_hash = tm_json_optional_string(source, "native_loader_sha256");
-    if (native_hash && !tm_hex_valid(native_hash, 64))
+    if (native_hash && !tm_hex_valid(native_hash, TM_SHA256_HEX_CHARS))
         tm_die("invalid_source", "The configured loader digest is not a SHA-256.");
     if (!matches(version, "^[0-9]+\\.[0-9]+\\.[0-9]+-r[0-9]+$") ||
         strncmp(url, TM_ALPINE "v", strlen(TM_ALPINE) + 1))
         tm_die("invalid_source", "The loader needs an exact official Alpine musl source pin.");
-    if (tm_musl_source(url, version) == TM_MUSL_SOURCE_INVALID || !tm_hex_valid(hash, 64) ||
-        !tm_hex_valid(loader_hash, 64))
+    if (tm_musl_source(url, version) == TM_MUSL_SOURCE_INVALID ||
+        !tm_hex_valid(hash, TM_SHA256_HEX_CHARS) || !tm_hex_valid(loader_hash, TM_SHA256_HEX_CHARS))
         tm_die("invalid_source",
                "The Alpine URL or its archive/loader hashes do not match a supported pin.");
     json_object *out = json_object_new_object();
@@ -155,11 +160,15 @@ static bool source_unverified(json_object *manifest) {
     }
     return flagged || (status && !strcmp(status, "unverified"));
 }
+/* A cached source archive is named ALGORITHM-HEXDIGEST.archive; SHA-512's
+ * name is the longest. */
+#define CACHE_SUFFIX ".archive"
+#define CACHE_KEY_BYTES (TM_SRI_PREFIX_CHARS + TM_SHA512_HEX_CHARS + sizeof CACHE_SUFFIX)
 static json_object *download_entry(const char *kind, const char *url, const char *algorithm,
                                    const char *digest, uint64_t maximum) {
     json_object *entry = json_object_new_object();
-    char key[160];
-    snprintf(key, sizeof key, "%s-%s.archive", algorithm, digest);
+    char key[CACHE_KEY_BYTES];
+    snprintf(key, sizeof key, "%s-%s" CACHE_SUFFIX, algorithm, digest);
     add_string(entry, "kind", kind);
     add_string(entry, "url", url);
     add_string(entry, "algorithm", algorithm);
@@ -171,7 +180,7 @@ static json_object *download_entry(const char *kind, const char *url, const char
 static void add_downloads(json_object *plan) {
     json_object *claude = tm_json_field(plan, "claude", json_type_object);
     json_object *musl = tm_json_field(plan, "musl", json_type_object);
-    char hex[129];
+    char hex[TM_SHA512_TEXT_BYTES];
     sri_hex(tm_json_string(claude, "integrity"), hex);
     json_object *entries = json_object_new_array();
     json_object_array_add(entries, download_entry("claude", tm_json_string(claude, "tarball"),
@@ -347,7 +356,8 @@ static void verify_signature(const char *manifest, const char *signature) {
  * manifest is compared before and after verification so the bytes parsed are
  * the bytes gpgv accepted. */
 static void signed_digest(const char *manifest, const char *signature, const char *version,
-                          char digest[65], char manifest_hash[65]) {
+                          char digest[TM_SHA256_TEXT_BYTES],
+                          char manifest_hash[TM_SHA256_TEXT_BYTES]) {
     size_t size, again_size;
     char *text = tm_read_file(manifest, TM_METADATA_MAX, &size);
     verify_signature(manifest, signature);
@@ -365,10 +375,11 @@ static void signed_digest(const char *manifest, const char *signature, const cha
     json_object *platform = tm_json_field(tm_json_field(parsed, "platforms", json_type_object),
                                           PLATFORM, json_type_object);
     const char *checksum = tm_json_string(platform, "checksum");
-    if (strcmp(tm_json_string(platform, "binary"), "claude") || !tm_hex_valid(checksum, 64))
+    if (strcmp(tm_json_string(platform, "binary"), "claude") ||
+        !tm_hex_valid(checksum, TM_SHA256_HEX_CHARS))
         tm_die("invalid_metadata",
                "The signed manifest has no usable Linux ARM64 musl executable digest.");
-    memcpy(digest, checksum, 65);
+    memcpy(digest, checksum, TM_SHA256_TEXT_BYTES);
     json_object_put(parsed);
 }
 static json_object *make_plan(const char *path, const char *selector, const char *policy,
@@ -431,7 +442,7 @@ static json_object *make_plan(const char *path, const char *selector, const char
     if (by_signature) {
         if (!signed_manifest || !signature)
             tm_die("invalid_arguments", "A signed release needs its manifest and signature.");
-        char digest[65], manifest_hash[65];
+        char digest[TM_SHA256_TEXT_BYTES], manifest_hash[TM_SHA256_TEXT_BYTES];
         signed_digest(signed_manifest, signature, version, digest, manifest_hash);
         add_string(source, "binary_sha256", digest);
         add_string(source, "signed_manifest_sha256", manifest_hash);
@@ -492,8 +503,9 @@ static int verify_archive(json_object *plan, const char *kind, const char *path)
     if (EVP_DigestFinal_ex(context, digest, &length) != 1)
         tm_die("integrity_failed", "Cannot finish source verification.");
     EVP_MD_CTX_free(context);
-    char actual[129];
-    if (length > 64)
+    /* Sources are hashed with SHA-256 or SHA-512, the longer. */
+    char actual[TM_SHA512_TEXT_BYTES];
+    if (length > SHA512_DIGEST_LENGTH)
         tm_die("integrity_failed", "Unexpected source digest size.");
     for (unsigned int i = 0; i < length; i++)
         snprintf(actual + i * 2, 3, "%02x", digest[i]);
@@ -830,7 +842,7 @@ static void extract_payload(json_object *plan, const char *npm, const char *load
     close(npm_fd);
     close(loader_fd);
     char *binary = tm_path(release, "claude"),
-         *loader = tm_path(release, "lib/ld-musl-aarch64.so.1"), hash[65];
+         *loader = tm_path(release, "lib/ld-musl-aarch64.so.1"), hash[TM_SHA256_TEXT_BYTES];
     tm_sha256(binary, hash);
     const char *expected = tm_json_optional_string(claude, "binary_sha256");
     if (expected && strcmp(expected, hash))
@@ -909,7 +921,7 @@ static void print_field(const char *path, const char *field) {
 #define MAX_REGISTRY_DOCUMENT (16U * 1024U * 1024U)
 struct available {
     const char *version;
-    char released[11];
+    char released[TM_UTC_DATE_CHARS + 1];
     json_object *tags;
     /* The pin_history entry for a formerly pinned version, or NULL. */
     json_object *formerly;
@@ -1025,7 +1037,7 @@ static void list_available(const char *manifest_path, const char *metadata_path,
                             json_object_get_string_len(field) > 0;
         const char *stamp = times ? tm_json_optional_string(times, key) : NULL;
         if (stamp && matches(stamp, "^[0-9]{4}-[0-9]{2}-[0-9]{2}T"))
-            memcpy(entry->released, stamp, 10);
+            memcpy(entry->released, stamp, TM_UTC_DATE_CHARS);
     }
     size_t registry_count = count;
     add_local(&list, &count, &capacity, pinned)->pinned = true;
@@ -1224,16 +1236,20 @@ static bool keep_sources(json_object *keep, const char *path) {
         json_object_is_type(musl, json_type_object)) {
         const char *integrity = tm_json_optional_string(claude, "integrity"),
                    *archive = tm_json_optional_string(musl, "sha256");
-        unsigned char bytes[68];
+        unsigned char bytes[TM_SHA512_BASE64_DECODED_BYTES];
+        /* 86 base64 characters and two of padding: TM_SHA512_BASE64_CHARS. */
+        _Static_assert(TM_SHA512_BASE64_CHARS - TM_SHA512_BASE64_PADDING == 86,
+                       "the retention pattern spells out the SHA-512 base64 length");
         if (integrity && matches(integrity, "^sha512-[A-Za-z0-9+/]{86}==$") && archive &&
-            tm_hex_valid(archive, 64) &&
-            EVP_DecodeBlock(bytes, (const unsigned char *)integrity + 7, 88) == 66) {
-            char key[160] = "sha512-";
-            for (size_t i = 0; i < 64; i++)
-                snprintf(key + 7 + i * 2, 3, "%02x", bytes[i]);
-            strcat(key, ".archive");
+            tm_hex_valid(archive, TM_SHA256_HEX_CHARS) &&
+            EVP_DecodeBlock(bytes, (const unsigned char *)integrity + TM_SRI_PREFIX_CHARS,
+                            TM_SHA512_BASE64_CHARS) == TM_SHA512_BASE64_DECODED_BYTES) {
+            char key[CACHE_KEY_BYTES] = TM_SRI_SHA512_PREFIX;
+            for (size_t i = 0; i < SHA512_DIGEST_LENGTH; i++)
+                snprintf(key + TM_SRI_PREFIX_CHARS + i * 2, 3, "%02x", bytes[i]);
+            strcat(key, CACHE_SUFFIX);
             json_object_object_add(keep, key, json_object_new_boolean(true));
-            snprintf(key, sizeof key, "sha256-%s.archive", archive);
+            snprintf(key, sizeof key, "sha256-%s" CACHE_SUFFIX, archive);
             json_object_object_add(keep, key, json_object_new_boolean(true));
             known = true;
         }

@@ -121,6 +121,30 @@ printf '{partial' > "$restart/.installation.json-0123456789abcdef01234567.tmp"
 [[ ! -e $restart/.installation.json-0123456789abcdef01234567.tmp ]] || fail 'initial draft not recovered'
 pass 'interrupted identity publication recovers the same journaled installation'
 
+# Generated names, written out independently of src/state.c: a version 4 UUID
+# with variant a, and release IDs of the version and 12 hex digits.
+[[ $identity =~ ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$ ]] || fail 'identity form'
+[[ $d =~ ^1\.0\.3-[0-9a-f]{12}$ && $e =~ ^1\.0\.4-[0-9a-f]{12}$ ]] || fail 'release ID form'
+for id in 11111111-2222-4333-a444-55555555555 11111111-2222-4333-a444-5555555555555 \
+    111111112-222-4333-a444-555555555555 11111111-2222-4333-a444-55555555555G; do
+    shifted=$scratch/identity-${#id}-${id:8:1}-${id: -1}
+    mkdir "$shifted"
+    "$core" with-lock "$shifted" create -- true
+    printf '{"schema":1,"id":"%s","owner":"termux-muscle"}\n' "$id" > "$shifted/installation.json"
+    rejects invalid_state "$core" with-lock "$shifted" existing -- true
+done
+# Only tm_atomic_write's staged identity, .installation.json- with 24 hex
+# digits and .tmp, may share a new root with the lock.
+for draft in .installation.json-0123456789abcdef0123456.tmp .installation.json-0123456789abcdef012345678.tmp \
+    .installation.json-0123456789abcdef01234567.tmq; do
+    foreign=$scratch/draft-${#draft}-${draft: -1}
+    mkdir "$foreign"
+    printf '{partial' > "$foreign/$draft"
+    rejects foreign_root "$core" with-lock "$foreign" create -- true
+    [[ -e "$foreign/$draft" && ! -e "$foreign/installation.json" ]] || fail "foreign draft $draft changed"
+done
+pass 'identity and release IDs keep their forms; malformed identities and drafts are refused'
+
 linkroot=$scratch/linkroot
 ln -s "$restart" "$linkroot"
 rejects unsafe_root "$core" with-lock "$linkroot/" create -- true

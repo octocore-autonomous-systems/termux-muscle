@@ -866,7 +866,7 @@ static json_object *collect_report(const char *root, const char *prefix, const c
     json_object *client = json_object_new_object(), *checks = json_object_new_array(),
                 *model_results = json_object_new_array();
     json_object_object_add(report, "schema", json_object_new_int(1));
-    char now[32];
+    char now[TM_UTC_TEXT_BYTES];
     tm_now(now);
     addstr(report, "generated_at", now);
     addstr(project, "name", "Termux Muscle");

@@ -39,6 +39,35 @@ cmp -- "$valid/original-loader" "$valid/release with 'quotes' and spaces/lib/ld-
 [[ $("$TM_CORE" json-get "$valid/result.json" verified) == true ]]
 pass 'unmodified vendor bytes, license, exact hashes and concatenated gzip/PAX APK'
 
+# npm's SHA-512 integrity: "sha512-" and 88 base64 characters, the last two
+# "=" padding (95 in all). The cache key is "sha512-", 128 hex digits and
+# ".archive". Both are written out here, independently of src/tm.h.
+integrity=$("$TM_CORE" json-get "$valid/compatibility.json" claude.integrity)
+[[ ${#integrity} == 95 && $integrity == sha512-*== ]] || fail 'fixture integrity form'
+[[ $("$TM_CORE" acquire-field "$valid/plan.json" claude-cache) =~ ^sha512-[0-9a-f]{128}\.archive$ ]] || fail 'SHA-512 cache key form'
+[[ $("$TM_CORE" acquire-field "$valid/plan.json" musl-cache) =~ ^sha256-[0-9a-f]{64}\.archive$ ]] || fail 'SHA-256 cache key form'
+alphabet=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/
+last=${integrity:92:1}
+prefix=${alphabet%%"$last"*}
+# The final data character carries 4 bits of padding: flipping its lowest bit
+# decodes to the same digest but is not the canonical encoding.
+noncanonical=${alphabet:$(( ${#prefix} ^ 1 )):1}
+mkdir -- "$test_work/integrity"
+for case in alphabet short long padding noncanonical; do
+    case $case in
+        alphabet) value=${integrity:0:20}*${integrity:21} expected='encoding is invalid' ;;
+        short) value=${integrity:0:92}== expected='canonical SHA-512 integrity value' ;;
+        long) value=${integrity:0:93}A== expected='canonical SHA-512 integrity value' ;;
+        padding) value=${integrity:0:93}A= expected='canonical SHA-512 integrity value' ;;
+        noncanonical) value=${integrity:0:92}$noncanonical== expected='not canonical' ;;
+    esac
+    sed "s|$integrity|$value|" "$valid/compatibility.json" > "$test_work/integrity/$case.json"
+    [[ $("$TM_CORE" json-get "$test_work/integrity/$case.json" claude.integrity) == "$value" ]] || fail "integrity case $case not written"
+    must_fail invalid_integrity "$TM_CORE" acquire-plan "$test_work/integrity/$case.json" pinned pinned
+    [[ $(<"$test_work/rejected.err") == *"$expected"* ]] || fail "integrity case $case rejected for another reason"
+done
+pass 'SHA-512 integrity: canonical value and cache keys accepted; alphabet, length, padding and non-canonical bits refused'
+
 for mode in rpath-first runpath-first; do
     fixture "$mode"
     "$TM_CORE" acquire-plan "$test_work/$mode/compatibility.json" pinned pinned > "$test_work/$mode/plan.json"

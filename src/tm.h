@@ -3,6 +3,7 @@
 #define TM_H
 #define _GNU_SOURCE 1
 #include <json-c/json.h>
+#include <openssl/sha.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <sys/types.h>
@@ -11,6 +12,46 @@
 #define TM_VERSION "0.1.0"
 #endif
 #define TM_METADATA_MAX (1024U * 1024U)
+/* Digests travel as text, two lowercase hex digits per byte. Storage adds the
+ * terminating NUL. Use the character count to validate text and the byte
+ * count to size a buffer. */
+#define TM_HEX_CHARS(bytes) (2 * (bytes))
+#define TM_HEX_TEXT_BYTES(bytes) (TM_HEX_CHARS(bytes) + 1)
+#define TM_SHA256_HEX_CHARS TM_HEX_CHARS(SHA256_DIGEST_LENGTH)
+#define TM_SHA256_TEXT_BYTES TM_HEX_TEXT_BYTES(SHA256_DIGEST_LENGTH)
+#define TM_SHA512_HEX_CHARS TM_HEX_CHARS(SHA512_DIGEST_LENGTH)
+#define TM_SHA512_TEXT_BYTES TM_HEX_TEXT_BYTES(SHA512_DIGEST_LENGTH)
+/* npm records a package's SHA-512 as a Subresource Integrity value: the
+ * prefix, then the 64-byte digest in padded base64 (RFC 4648), which takes
+ * 4 characters for every 3 bytes begun. Of those 88 characters the last two
+ * are "=" padding. EVP_DecodeBlock counts the padding, so the text decodes
+ * to 66 bytes: the digest and two zero bytes. */
+#define TM_SRI_SHA512_PREFIX "sha512-"
+#define TM_SRI_PREFIX_CHARS (sizeof TM_SRI_SHA512_PREFIX - 1)
+#define TM_SHA512_BASE64_CHARS (4 * ((SHA512_DIGEST_LENGTH + 2) / 3))
+#define TM_SHA512_BASE64_PADDING 2
+#define TM_SHA512_BASE64_DECODED_BYTES (3 * TM_SHA512_BASE64_CHARS / 4)
+#define TM_SRI_SHA512_CHARS (TM_SRI_PREFIX_CHARS + TM_SHA512_BASE64_CHARS)
+/* A Claude Code version is MAJOR.MINOR.PATCH: three decimal groups without
+ * leading zeros, joined by two dots, at most TM_VERSION_MAX_CHARS long. */
+#define TM_VERSION_GROUPS 3
+#define TM_VERSION_MAX_CHARS 48
+#define TM_VERSION_TEXT_BYTES (TM_VERSION_MAX_CHARS + 1)
+/* A release or tool ID is VERSION-SUFFIX, the suffix being
+ * TM_ID_RANDOM_BYTES random bytes in hex (tm_random_hex). */
+#define TM_ID_RANDOM_BYTES 6
+#define TM_ID_SUFFIX_CHARS TM_HEX_CHARS(TM_ID_RANDOM_BYTES)
+#define TM_ID_MAX_CHARS (TM_VERSION_MAX_CHARS + 1 + TM_ID_SUFFIX_CHARS)
+#define TM_ID_TEXT_BYTES (TM_ID_MAX_CHARS + 1)
+/* Random bytes in the names of staged, backup, conflict and deleted files,
+ * which their validators expect as TM_NAME_RANDOM_CHARS hex digits. */
+#define TM_NAME_RANDOM_BYTES 12
+#define TM_NAME_RANDOM_CHARS TM_HEX_CHARS(TM_NAME_RANDOM_BYTES)
+/* tm_now writes YYYY-MM-DDTHH:MM:SSZ in UTC: 20 characters and a NUL, in
+ * storage with room to spare. Unrelated to any digest length. */
+#define TM_UTC_TEXT_BYTES 32
+/* The date part of that text, YYYY-MM-DD, and of other UTC timestamps. */
+#define TM_UTC_DATE_CHARS 10
 /* The most ELF program headers acquisition (acquire.c) and the native backend
  * (native.c) read from one executable; acquisition's program header table has
  * this many entries. A real executable has about ten. */
@@ -55,9 +96,9 @@ void tm_sync_dir(const char *path);
 void tm_atomic_write(const char *path, const void *data, size_t size, mode_t mode);
 char *tm_read_file(const char *path, size_t maximum, size_t *size);
 void tm_random_hex(char *out, size_t bytes);
-void tm_sha256(const char *path, char out[65]);
+void tm_sha256(const char *path, char out[TM_SHA256_TEXT_BYTES]);
 void tm_digest(const char *path, const char *algorithm, unsigned char *out, unsigned int *length);
-void tm_now(char out[32]);
+void tm_now(char out[TM_UTC_TEXT_BYTES]);
 bool tm_version_valid(const char *s);
 bool tm_release_valid(const char *s);
 bool tm_hex_valid(const char *s, size_t length);

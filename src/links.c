@@ -110,7 +110,7 @@ static json_object *snapshot(const char *path) {
         return kind("other");
     if (info.st_size < 0 || (unsigned long long)info.st_size > LINK_BACKUP_MAX)
         tm_die("link_conflict", "The existing command is too large for automatic backup.");
-    char hash[65];
+    char hash[TM_SHA256_TEXT_BYTES];
     tm_sha256(path, hash);
     json_object *value = kind("file");
     json_object_object_add(value, "sha256", json_object_new_string(hash));
@@ -133,7 +133,7 @@ static void snapshot_validate(json_object *value) {
         int64_t mode = json_object_get_int64(tm_json_field(value, "mode", json_type_int));
         int64_t size = json_object_get_int64(tm_json_field(value, "size", json_type_int));
         if (mode < 0 || mode > 07777 || size < 0 || (uint64_t)size > LINK_BACKUP_MAX ||
-            !tm_hex_valid(tm_json_string(value, "sha256"), 64))
+            !tm_hex_valid(tm_json_string(value, "sha256"), TM_SHA256_HEX_CHARS))
             tm_die("invalid_state", "Command file restoration data is invalid.");
         return;
     }
@@ -148,16 +148,22 @@ static void identity_check(const char *root, json_object *value) {
     json_object_put(identity);
 }
 
+/* A command backup is RANDOM.bin; a staged link is .tm-link-RANDOM.tmp. */
+static const char backup_suffix[] = ".bin", staging_prefix[] = ".tm-link-",
+                  staging_suffix[] = ".tmp";
+#define BACKUP_NAME_CHARS (TM_NAME_RANDOM_CHARS + sizeof backup_suffix - 1)
+#define STAGING_NAME_CHARS                                                                         \
+    (sizeof staging_prefix - 1 + TM_NAME_RANDOM_CHARS + sizeof staging_suffix - 1)
 static char *backup_path(const char *root, json_object *entry) {
     const char *name = tm_json_optional_string(entry, "backup");
     if (!name)
         return NULL;
-    if (strlen(name) != 28 || strcmp(name + 24, ".bin"))
+    if (strlen(name) != BACKUP_NAME_CHARS || strcmp(name + TM_NAME_RANDOM_CHARS, backup_suffix))
         tm_die("invalid_state", "Command backup identifier is invalid.");
-    char hex[25];
-    memcpy(hex, name, 24);
-    hex[24] = 0;
-    if (!tm_hex_valid(hex, 24))
+    char hex[TM_NAME_RANDOM_CHARS + 1];
+    memcpy(hex, name, TM_NAME_RANDOM_CHARS);
+    hex[TM_NAME_RANDOM_CHARS] = 0;
+    if (!tm_hex_valid(hex, TM_NAME_RANDOM_CHARS))
         tm_die("invalid_state", "Command backup identifier is invalid.");
     char *folder = tm_path(root, "backups");
     tm_directory(folder, false);
@@ -297,10 +303,10 @@ static void copy_fd(int source, int destination, uint64_t expected) {
 static char *save_original(const char *root, const char *path, json_object *original) {
     if (strcmp(tm_json_string(original, "kind"), "file"))
         return NULL;
-    char random[25];
-    tm_random_hex(random, 12);
-    char name[29];
-    snprintf(name, sizeof(name), "%s.bin", random);
+    char random[TM_HEX_TEXT_BYTES(TM_NAME_RANDOM_BYTES)];
+    tm_random_hex(random, TM_NAME_RANDOM_BYTES);
+    char name[BACKUP_NAME_CHARS + 1];
+    snprintf(name, sizeof(name), "%s%s", random, backup_suffix);
     char *folder = tm_path(root, "backups");
     tm_directory(folder, false);
     char *destination = tm_path(folder, name);
@@ -318,7 +324,7 @@ static char *save_original(const char *root, const char *path, json_object *orig
     close(source);
     close(target);
     tm_sync_dir(folder);
-    char hash[65];
+    char hash[TM_SHA256_TEXT_BYTES];
     tm_sha256(destination, hash);
     json_object *current = snapshot(path);
     if (strcmp(hash, tm_json_string(original, "sha256")) || !json_object_equal(current, original))
@@ -334,13 +340,14 @@ static bool clean_staging(json_object *operation) {
     const char *temporary = tm_json_optional_string(operation, "temporary");
     if (!temporary)
         return true;
-    if (strlen(temporary) != 37 || strncmp(temporary, ".tm-link-", 9) ||
-        strcmp(temporary + 33, ".tmp"))
+    const size_t prefix = sizeof staging_prefix - 1;
+    if (strlen(temporary) != STAGING_NAME_CHARS || strncmp(temporary, staging_prefix, prefix) ||
+        strcmp(temporary + prefix + TM_NAME_RANDOM_CHARS, staging_suffix))
         tm_die("invalid_state", "Pending command staging name is invalid.");
-    char hex[25];
-    memcpy(hex, temporary + 9, 24);
-    hex[24] = 0;
-    if (!tm_hex_valid(hex, 24))
+    char hex[TM_NAME_RANDOM_CHARS + 1];
+    memcpy(hex, temporary + prefix, TM_NAME_RANDOM_CHARS);
+    hex[TM_NAME_RANDOM_CHARS] = 0;
+    if (!tm_hex_valid(hex, TM_NAME_RANDOM_CHARS))
         tm_die("invalid_state", "Pending command staging name is invalid.");
     json_object *entry = tm_json_field(operation, "entry", json_type_object);
     const char *path = tm_json_string(entry, "path");
@@ -422,7 +429,7 @@ static bool retire_backup(const char *root, json_object *entry, json_object *ent
         S_ISREG(before.st_mode) && before.st_uid == getuid() && (before.st_mode & 07777) == 0600 &&
         before.st_size == json_object_get_int64(tm_json_field(original, "size", json_type_int));
     if (matching) {
-        char *path = backup_path(root, entry), hash[65];
+        char *path = backup_path(root, entry), hash[TM_SHA256_TEXT_BYTES];
         tm_sha256(path, hash);
         free(path);
         matching = !strcmp(hash, tm_json_string(original, "sha256")) &&
@@ -507,8 +514,8 @@ static const char *recover(const char *root) {
                           (!strcmp(action, "install") && !strcmp(result, "not_applied"))))
         backup_clean = retire_backup(root, entry, entries);
     if (!staging_clean || !backup_clean || !strcmp(result, "foreign_change_preserved")) {
-        char random[25], name[48];
-        tm_random_hex(random, 12);
+        char random[TM_HEX_TEXT_BYTES(TM_NAME_RANDOM_BYTES)], name[48];
+        tm_random_hex(random, TM_NAME_RANDOM_BYTES);
         snprintf(name, sizeof(name), "link-conflict-%s.json", random);
         char *folder = tm_path(root, "backups");
         tm_directory(folder, false);
@@ -595,7 +602,7 @@ static void replace_entry(const char *root, json_object *operation) {
         if (!backup)
             tm_die("backup_invalid", "Original command backup is unavailable.");
         tm_regular(backup);
-        char hash[65];
+        char hash[TM_SHA256_TEXT_BYTES];
         tm_sha256(backup, hash);
         if (strcmp(hash, tm_json_string(desired, "sha256")))
             tm_die(
@@ -646,9 +653,9 @@ static void transaction(const char *root, const char *action, json_object *entry
     json_object_object_add(operation, "entry", json_object_get(entry));
     json_object_object_add(operation, "before", json_object_get(before));
     json_object_object_add(operation, "after", json_object_get(after));
-    char random[25], temporary[48];
-    tm_random_hex(random, 12);
-    snprintf(temporary, sizeof(temporary), ".tm-link-%s.tmp", random);
+    char random[TM_HEX_TEXT_BYTES(TM_NAME_RANDOM_BYTES)], temporary[STAGING_NAME_CHARS + 1];
+    tm_random_hex(random, TM_NAME_RANDOM_BYTES);
+    snprintf(temporary, sizeof(temporary), "%s%s%s", staging_prefix, random, staging_suffix);
     json_object_object_add(operation, "temporary", json_object_new_string(temporary));
     char *pending = tm_path(root, "links-pending.json");
     tm_json_write(pending, operation);

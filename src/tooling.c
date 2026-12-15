@@ -131,7 +131,7 @@ static void tool_verify(const char *root, const char *id) {
             *slash = '/';
         }
         free(components);
-        char *p = tm_path(dir, name), actual[65];
+        char *p = tm_path(dir, name), actual[TM_SHA256_TEXT_BYTES];
         tm_regular(p);
         tm_sha256(p, actual);
         struct stat st;
@@ -230,12 +230,12 @@ static char *wrapper(const char *root, const char *prefix, bool claude) {
     free(qr);
     return s;
 }
-static void hash_memory(const char *s, char hex[65]) {
+static void hash_memory(const char *s, char hex[TM_SHA256_TEXT_BYTES]) {
     unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int n;
-    if (EVP_Digest(s, strlen(s), digest, &n, EVP_sha256(), NULL) != 1 || n != 32)
+    if (EVP_Digest(s, strlen(s), digest, &n, EVP_sha256(), NULL) != 1 || n != SHA256_DIGEST_LENGTH)
         tm_die("tooling_integrity", "Cannot hash a generated launcher.");
-    for (size_t i = 0; i < 32; i++)
+    for (size_t i = 0; i < SHA256_DIGEST_LENGTH; i++)
         snprintf(hex + i * 2, 3, "%02x", digest[i]);
 }
 static void copy_regular(const char *source, const char *target, mode_t mode) {
@@ -286,7 +286,7 @@ static void copy_tree(const char *source, const char *destination, const char *r
             mode_t mode =
                 (!strncmp(name, "bin/", 4) || !strncmp(name, "libexec/", 8)) ? 0700 : 0600;
             copy_regular(src, dst, mode);
-            char hash[65];
+            char hash[TM_SHA256_TEXT_BYTES];
             tm_sha256(dst, hash);
             json_object *item = json_object_new_object();
             string_set(item, "sha256", hash);
@@ -312,7 +312,7 @@ static void stable_write(const char *root, const char *name, const char *source,
         struct stat st;
         if (lstat(p, &st) || (st.st_mode & 0777) != 0700)
             tm_die("tooling_conflict", "Stable launcher permissions changed; preserved.");
-        char hash[65];
+        char hash[TM_SHA256_TEXT_BYTES];
         tm_sha256(p, hash);
         if (!strcmp(hash, wanted)) {
             free(dir);
@@ -334,8 +334,8 @@ static void stable_write(const char *root, const char *name, const char *source,
 }
 static void set_current(const char *root, const char *id) {
     char *dir = tm_path(root, "tools"), *p = tm_path(dir, "current");
-    char random[25], name[64];
-    tm_random_hex(random, 12);
+    char random[TM_HEX_TEXT_BYTES(TM_NAME_RANDOM_BYTES)], name[64];
+    tm_random_hex(random, TM_NAME_RANDOM_BYTES);
     snprintf(name, sizeof name, ".current-%s", random);
     char *temporary = tm_path(dir, name);
     if (symlink(id, temporary) || rename(temporary, p))
@@ -418,8 +418,9 @@ static void publish(const char *root, const char *stage, const char *version, co
     free(text);
     char *tools = tm_path(root, "tools");
     tm_directory(tools, false);
-    char random[13], id[80], draft_name[100];
-    tm_random_hex(random, 6);
+    /* A tool ID has a release ID's form; tm_release_valid checks both. */
+    char random[TM_HEX_TEXT_BYTES(TM_ID_RANDOM_BYTES)], id[TM_ID_TEXT_BYTES], draft_name[100];
+    tm_random_hex(random, TM_ID_RANDOM_BYTES);
     snprintf(id, sizeof id, "%s-%s", version, random);
     snprintf(draft_name, sizeof draft_name, ".creating-%s", id);
     char *draft = tm_path(tools, draft_name), *target = tm_path(tools, id);
@@ -462,7 +463,8 @@ static void publish(const char *root, const char *stage, const char *version, co
     json_object *state = tool_state(root),
                 *before = json_object_get(tm_json_field(state, "stable", json_type_object)),
                 *after = json_object_new_object();
-    char *cli = wrapper(root, package, false), *claude = wrapper(root, package, true), hash[65];
+    char *cli = wrapper(root, package, false), *claude = wrapper(root, package, true),
+         hash[TM_SHA256_TEXT_BYTES];
     hash_memory(cli, hash);
     string_set(after, "termux-muscle", hash);
     hash_memory(claude, hash);
@@ -571,6 +573,8 @@ static void remove_children(int fd, unsigned int depth) {
     if (fsync(fd))
         tm_die("tooling_cleanup", "Cannot save deletion progress.");
 }
+/* An owned directory is renamed to .tool-delete-RANDOM before removal. */
+#define TOMB_PREFIX ".tool-delete-"
 static void recover_delete(const char *root, const int *guards, size_t guard_count) {
     char *journal_path = tm_path(root, "tooling-delete.json");
     if (!present(journal_path)) {
@@ -583,7 +587,8 @@ static void recover_delete(const char *root, const int *guards, size_t guard_cou
                *tomb = tm_json_string(j, "tomb");
     if ((strcmp(area, "tools") && strcmp(area, "releases") && strcmp(area, ".")) ||
         !relative_safe(name) || strchr(name, '/') || !relative_safe(tomb) || strchr(tomb, '/') ||
-        strncmp(tomb, ".tool-delete-", 13) || !tm_hex_valid(tomb + 13, 24) ||
+        strncmp(tomb, TOMB_PREFIX, sizeof TOMB_PREFIX - 1) ||
+        !tm_hex_valid(tomb + sizeof TOMB_PREFIX - 1, TM_NAME_RANDOM_CHARS) ||
         (!strcmp(area, ".") && strcmp(name, "cache")) ||
         (!strcmp(area, "releases") && !tm_release_valid(name)) ||
         (!strcmp(area, "tools") && !tm_release_valid(name) &&
@@ -660,9 +665,9 @@ static void delete_directory(const char *root, const char *area, const char *nam
     tm_directory(p, false);
     if (lstat(p, &st))
         tm_die("tooling_cleanup", "Cannot journal owned directory identity.");
-    char random[25], tomb[64];
-    tm_random_hex(random, 12);
-    snprintf(tomb, sizeof tomb, ".tool-delete-%s", random);
+    char random[TM_HEX_TEXT_BYTES(TM_NAME_RANDOM_BYTES)], tomb[64];
+    tm_random_hex(random, TM_NAME_RANDOM_BYTES);
+    snprintf(tomb, sizeof tomb, TOMB_PREFIX "%s", random);
     json_object *j = record_new(root);
     string_set(j, "area", area);
     string_set(j, "name", name);
@@ -835,7 +840,7 @@ static bool unlink_regular_if_owned(const char *path, const char *expected) {
     if (lstat(path, &st) || !S_ISREG(st.st_mode) || st.st_uid != getuid())
         return false;
     if (expected) {
-        char actual[65];
+        char actual[TM_SHA256_TEXT_BYTES];
         tm_sha256(path, actual);
         if (strcmp(actual, expected) || (st.st_mode & 0777) != 0700)
             return false;
@@ -1038,8 +1043,8 @@ static void uninstall(const char *root, bool keep_root) {
         if (!slash || slash == parent)
             tm_die("tooling_uninstall", "Installation parent is invalid.");
         *slash = 0;
-        char random[25], name[64];
-        tm_random_hex(random, 12);
+        char random[TM_HEX_TEXT_BYTES(TM_NAME_RANDOM_BYTES)], name[64];
+        tm_random_hex(random, TM_NAME_RANDOM_BYTES);
         snprintf(name, sizeof name, ".termux-muscle-removed-%s", random);
         char *detached = tm_path(parent, name);
         struct stat current_root;

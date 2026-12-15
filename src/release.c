@@ -138,9 +138,9 @@ static bool timestamp_valid(const char *s) {
     return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
 }
 static void ensure_date(const char *s) {
-    char now[32];
+    char now[TM_UTC_TEXT_BYTES];
     tm_now(now);
-    now[10] = 0;
+    now[TM_UTC_DATE_CHARS] = 0;
     if (!date_valid(s) || strcmp(s, now) > 0)
         invalid("Release dates must be real YYYY-MM-DD dates, not future dates.");
 }
@@ -212,14 +212,17 @@ static bool official_model_source(const char *s) {
     return false;
 }
 static void verify_sri(const char *s) {
-    if (strncmp(s, "sha512-", 7) || strlen(s + 7) != 88)
+    const char *text = s + TM_SRI_PREFIX_CHARS;
+    if (strncmp(s, TM_SRI_SHA512_PREFIX, TM_SRI_PREFIX_CHARS) ||
+        strlen(text) != TM_SHA512_BASE64_CHARS)
         invalid("Claude package integrity must be a canonical SHA-512 SRI value.");
-    unsigned char decoded[80], encoded[100];
-    int size = EVP_DecodeBlock(decoded, (const unsigned char *)s + 7, 88);
-    if (size != 66 || strcmp(s + strlen(s) - 2, "=="))
+    unsigned char decoded[TM_SHA512_BASE64_DECODED_BYTES], encoded[TM_SHA512_BASE64_CHARS + 1];
+    int size = EVP_DecodeBlock(decoded, (const unsigned char *)text, TM_SHA512_BASE64_CHARS);
+    if (size != TM_SHA512_BASE64_DECODED_BYTES ||
+        strcmp(text + TM_SHA512_BASE64_CHARS - TM_SHA512_BASE64_PADDING, "=="))
         invalid("Claude package integrity must decode to SHA-512 bytes.");
-    EVP_EncodeBlock(encoded, decoded, 64);
-    if (strcmp((const char *)encoded, s + 7))
+    EVP_EncodeBlock(encoded, decoded, SHA512_DIGEST_LENGTH);
+    if (strcmp((const char *)encoded, text))
         invalid("Claude package integrity is not canonical base64.");
 }
 static bool model_in(json_object *documented, const char *id) {
@@ -231,7 +234,7 @@ static bool model_in(json_object *documented, const char *id) {
     return false;
 }
 static int compare_client_versions(const char *left, const char *right) {
-    for (int part = 0; part < 3; part++) {
+    for (int part = 0; part < TM_VERSION_GROUPS; part++) {
         size_t a = strcspn(left, "."), b = strcspn(right, ".");
         if (a != b)
             return a > b ? 1 : -1;
@@ -263,9 +266,9 @@ static void verify_pins(json_object *manifest) {
     if (strcmp(text_field(claude, "tarball"), expected))
         invalid("Claude archive URL must match its official package and version.");
     verify_sri(text_field(claude, "integrity"));
-    if (!tm_hex_valid(text_field(claude, "binary_sha256"), 64) ||
-        !tm_hex_valid(text_field(musl, "sha256"), 64) ||
-        !tm_hex_valid(text_field(musl, "loader_sha256"), 64))
+    if (!tm_hex_valid(text_field(claude, "binary_sha256"), TM_SHA256_HEX_CHARS) ||
+        !tm_hex_valid(text_field(musl, "sha256"), TM_SHA256_HEX_CHARS) ||
+        !tm_hex_valid(text_field(musl, "loader_sha256"), TM_SHA256_HEX_CHARS))
         invalid("Pinned payload and loader digests must be SHA-256.");
     const char *loader_version = text_field(musl, "version"), *url = text_field(musl, "url");
     if (!token(loader_version))
@@ -286,7 +289,7 @@ static void verify_pins(json_object *manifest) {
     /* The native backend runs a configured copy of the pinned loader; its
      * digest is pinned too, so the configuration cannot drift unnoticed. */
     const char *configured = tm_json_optional_string(musl, "native_loader_sha256");
-    if ((configured && !tm_hex_valid(configured, 64)) ||
+    if ((configured && !tm_hex_valid(configured, TM_SHA256_HEX_CHARS)) ||
         (!configured && !strcmp(backend, TM_BACKEND_NATIVE)))
         invalid("The native backend needs the SHA-256 of its configured musl loader.");
 }

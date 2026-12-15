@@ -153,7 +153,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(argv[0], "sha256") && argc == 2) {
-        char digest[65];
+        char digest[TM_SHA256_TEXT_BYTES];
         tm_sha256(argv[1], digest);
         puts(digest);
         return 0;

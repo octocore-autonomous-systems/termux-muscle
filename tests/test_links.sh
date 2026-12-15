@@ -31,7 +31,8 @@ int main(int argc, char **argv) {
         json_object *operation = json_object_from_file(pending_path);
         char staged[4096], *parent = strdup(argv[3]);
         char *slash = strrchr(parent, '/'); if (!slash) return 81; *slash = 0;
-        const char *name = ".tm-link-0123456789abcdef01234567.tmp";
+        const char *name = getenv("TM_TEST_STAGED_NAME");
+        if (!name) name = ".tm-link-0123456789abcdef01234567.tmp";
         snprintf(staged, sizeof staged, "%s/%s", parent, name);
         FILE *file = fopen(staged, "w"); if (!file) return 82;
         fputs("partial original command", file); fclose(file);
@@ -49,7 +50,8 @@ int main(int argc, char **argv) {
         puts(json_object_get_string(field(entry, "backup"))); json_object_put(index); return 0;
     }
     if (!strcmp(argv[1], "bad-backup")) {
-        json_object_object_add(entry, "backup", json_object_new_string("../../unrelated.bin"));
+        const char *name = getenv("TM_TEST_BACKUP_NAME");
+        json_object_object_add(entry, "backup", json_object_new_string(name ? name : "../../unrelated.bin"));
         int result = json_object_to_file_ext(index_path, index, JSON_C_TO_STRING_PRETTY);
         json_object_put(index); return result ? 86 : 0;
     }
@@ -203,6 +205,19 @@ rejects invalid_state links restore "$command_path"
 [[ $(readlink "$command_path") == "$target" ]] || fail 'unsafe backup record changed command'
 pass 'backup metadata cannot escape private backup storage'
 
+# A backup is named with 24 lowercase hex digits and .bin (28 characters).
+# The lengths are written out here, independently of src/links.c.
+new_case backupnames
+published_file
+[[ $("$scratch/fixture" backup "$root" "$command_path") =~ ^[0-9a-f]{24}\.bin$ ]] || fail 'backup name form'
+for name in 0123456789abcdef0123456.bin 0123456789abcdef012345678.bin 0123456789ABCDEF01234567.bin \
+    0123456789abcdef01234567.bak; do
+    TM_TEST_BACKUP_NAME=$name "$scratch/fixture" bad-backup "$root" "$command_path"
+    rejects invalid_state links restore "$command_path"
+    [[ $(readlink "$command_path") == "$target" ]] || fail "malformed backup name $name changed command"
+done
+pass 'backup names round-trip as 24 hex digits and .bin; other lengths, cases and suffixes are refused'
+
 new_case backupsymlink
 published_file
 backup=$("$scratch/fixture" backup "$root" "$command_path")
@@ -248,6 +263,19 @@ restore_fixture_bytes
 [[ $(links recover) == not_applied ]] || fail 'partial staging recovery'
 [[ ! -e "$commands/.tm-link-0123456789abcdef01234567.tmp" ]] || fail 'owned partial staging was not removed'
 pass 'journaled partial staging is removed by recorded inode identity'
+
+# A staging name is .tm-link-, 24 lowercase hex digits and .tmp (37 characters).
+for name in .tm-link-0123456789abcdef0123456.tmp .tm-link-0123456789abcdef012345678.tmp \
+    .tm-link-0123456789abcdef0123456g.tmp .tm-lnk-0123456789abcdef01234567.tmp; do
+    new_case "staging-${#name}-${name:9:4}"
+    published_file
+    "$scratch/fixture" pending-install "$root" "$command_path"
+    restore_fixture_bytes
+    TM_TEST_STAGED_NAME=$name "$scratch/fixture" stage "$root" "$command_path"
+    rejects invalid_state links recover
+    [[ -e "$commands/$name" ]] || fail "malformed staging name $name was removed"
+done
+pass 'pending staging names with the wrong length, digits or prefix are refused and kept'
 
 new_case stagingreplacement
 published_file

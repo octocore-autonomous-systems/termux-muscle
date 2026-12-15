@@ -134,6 +134,16 @@ rm "$report"; ln -s "$work/external.json" "$report"
 check; [[ $status != 0 ]] || fail 'symlink report accepted'; rm "$report"; reset; ((count+=1))
 set_json "$manifest" claude.package '"@someone/claude-code"'; reject 'unofficial package accepted'
 set_json "$manifest" claude.integrity '"sha512-invalid"'; reject 'malformed package integrity accepted'
+# The gate's own SHA-512 check, written out independently of src/tm.h: 88
+# base64 characters after the prefix, two of them padding, in canonical form.
+sri=$("$work/verifier" fixture-get "$manifest" claude.integrity)
+[[ ${#sri} == 95 ]] || fail 'fixture integrity is not 95 characters'
+alphabet=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/
+before=${alphabet%%"${sri:92:1}"*}
+flipped=${alphabet:$(( ${#before} ^ 1 )):1}
+for value in "${sri:0:94}" "${sri:0:93}A==" "${sri:0:93}A=" "${sri:0:20}*${sri:21}" "${sri:0:92}$flipped=="; do
+    set_json "$manifest" claude.integrity "\"$value\""; reject "malformed package integrity $value accepted"
+done
 set_json "$manifest" musl.url '"https://attacker.example/musl.apk"'; reject 'unofficial loader accepted'
 # A release pins the loader where Alpine keeps it: the root filesystem archive
 # of a numbered release. Alpine replaces the package file whenever it rebuilds

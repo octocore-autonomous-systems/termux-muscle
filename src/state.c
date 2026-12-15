@@ -22,11 +22,18 @@ static bool exists(const char *p) {
 static void setstr(json_object *j, const char *key, const char *value) {
     json_object_object_add(j, key, value ? json_object_new_string(value) : NULL);
 }
+/* An installation ID is a random (version 4) UUID in its text form,
+ * RFC 9562: 32 hex digits from 16 bytes, grouped 8-4-4-4-12 by hyphens. */
+enum { UUID_RANDOM_BYTES = 16, UUID_CHARS = 36 };
+#define UUID_TEXT_BYTES (UUID_CHARS + 1)
+static bool uuid_hyphen(size_t i) {
+    return i == 8 || i == 13 || i == 18 || i == 23;
+}
 static bool uuid_valid(const char *s) {
-    if (!s || strlen(s) != 36)
+    if (!s || strlen(s) != UUID_CHARS)
         return false;
-    for (size_t i = 0; i < 36; i++) {
-        if (i == 8 || i == 13 || i == 18 || i == 23) {
+    for (size_t i = 0; i < UUID_CHARS; i++) {
+        if (uuid_hyphen(i)) {
             if (s[i] != '-')
                 return false;
         } else if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f')))
@@ -34,10 +41,12 @@ static bool uuid_valid(const char *s) {
     }
     return true;
 }
-static void new_uuid(char out[37]) {
-    char rnd[33];
-    tm_random_hex(rnd, 16);
-    snprintf(out, 37, "%.8s-%.4s-4%.3s-a%.3s-%.12s", rnd, rnd + 8, rnd + 13, rnd + 17, rnd + 20);
+/* Version digit 4 and variant digit a replace two random digits. */
+static void new_uuid(char out[UUID_TEXT_BYTES]) {
+    char rnd[TM_HEX_TEXT_BYTES(UUID_RANDOM_BYTES)];
+    tm_random_hex(rnd, UUID_RANDOM_BYTES);
+    snprintf(out, UUID_TEXT_BYTES, "%.8s-%.4s-4%.3s-a%.3s-%.12s", rnd, rnd + 8, rnd + 13, rnd + 17,
+             rnd + 20);
 }
 static void parents(const char *p) {
     if (exists(p))
@@ -154,22 +163,24 @@ void tm_store_require_lock(const char *root) {
     free(p);
     json_object_put(tm_store_identity(root));
 }
+/* tm_atomic_write's staged copy of installation.json: .NAME-RANDOM.tmp. */
 static bool identity_draft(const char *name) {
-    const char *prefix = ".installation.json-";
-    size_t n = strlen(prefix);
-    if (strlen(name) != n + 24 + 4 || strncmp(name, prefix, n) || strcmp(name + n + 24, ".tmp"))
+    static const char prefix[] = ".installation.json-", suffix[] = ".tmp";
+    const size_t n = sizeof prefix - 1;
+    if (strlen(name) != n + TM_NAME_RANDOM_CHARS + sizeof suffix - 1 || strncmp(name, prefix, n) ||
+        strcmp(name + n + TM_NAME_RANDOM_CHARS, suffix))
         return false;
-    char hex[25];
-    memcpy(hex, name + n, 24);
-    hex[24] = 0;
-    return tm_hex_valid(hex, 24);
+    char hex[TM_NAME_RANDOM_CHARS + 1];
+    memcpy(hex, name + n, TM_NAME_RANDOM_CHARS);
+    hex[TM_NAME_RANDOM_CHARS] = 0;
+    return tm_hex_valid(hex, TM_NAME_RANDOM_CHARS);
 }
 /* Inspect a foreign directory before creating, truncating or adopting .lock. */
-static void preflight(const char *root, bool create, char pending[37]) {
+static void preflight(const char *root, bool create, char pending[UUID_TEXT_BYTES]) {
     char *idpath = tm_path(root, "installation.json");
     if (exists(idpath)) {
         json_object *identity = tm_store_identity(root);
-        snprintf(pending, 37, "%s", tm_json_string(identity, "id"));
+        snprintf(pending, UUID_TEXT_BYTES, "%s", tm_json_string(identity, "id"));
         json_object_put(identity);
         free(idpath);
         return;
@@ -238,7 +249,7 @@ static void initialize(const char *root, const char *id) {
     char *p = tm_path(root, "installation.json");
     if (!exists(p)) {
         json_object *j = json_object_new_object();
-        char now[32];
+        char now[TM_UTC_TEXT_BYTES];
         tm_now(now);
         json_object_object_add(j, "schema", json_object_new_int(1));
         setstr(j, "id", id);
@@ -296,7 +307,7 @@ static int with_lock(int argc, char **argv) {
         tm_die("usage", "with-lock ROOT create|existing -- COMMAND ARGS...");
     char *root = tm_store_root(argv[1]);
     bool create = !strcmp(argv[2], "create");
-    char pending[37] = {0};
+    char pending[UUID_TEXT_BYTES] = {0};
     preflight(root, create, pending);
     if (create)
         parents(root);
@@ -313,7 +324,7 @@ static int with_lock(int argc, char **argv) {
     bool initializing = !exists(idpath);
     free(idpath);
     json_object *record = json_object_new_object();
-    char now[32];
+    char now[TM_UTC_TEXT_BYTES];
     tm_now(now);
     setstr(record, "owner", TM_OWNER);
     setstr(record, "installation_id", pending);
@@ -393,8 +404,8 @@ void tm_store_verify(const char *release) {
     tm_directory(p, false);
     free(p);
     for (int i = 0; i < (native ? 3 : 2); i++) {
-        char actual[65];
-        if (!tm_hex_valid(expected[i], 64))
+        char actual[TM_SHA256_TEXT_BYTES];
+        if (!tm_hex_valid(expected[i], TM_SHA256_HEX_CHARS))
             tm_die("invalid_payload", "Release digest is invalid.");
         p = tm_path(release, paths[i]);
         tm_regular(p);
@@ -426,8 +437,8 @@ static void candidate(const char *root, const char *version) {
     if (!tm_version_valid(version))
         tm_die("invalid_version", "Choose an exact version in X.Y.Z form.");
     json_object_put(tm_store_state(root));
-    char random[13], id[64];
-    tm_random_hex(random, 6);
+    char random[TM_HEX_TEXT_BYTES(TM_ID_RANDOM_BYTES)], id[TM_ID_TEXT_BYTES];
+    tm_random_hex(random, TM_ID_RANDOM_BYTES);
     snprintf(id, sizeof id, "%s-%s", version, random);
     char *releases = tm_path(root, "releases");
     tm_directory(releases, false);
