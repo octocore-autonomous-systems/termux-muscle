@@ -23,13 +23,51 @@ static const char *required_packages[] = {
     "bash",  "coreutils", "curl",       "ca-certificates", "proot",      "ripgrep",
     "clang", "make",      "pkg-config", "json-c",          "libarchive", "openssl"};
 
+/* Release metadata limits. A text field holds at most 4096 bytes and a list
+ * 512 entries; an identifier (check, model or project version) at most 128
+ * characters. */
+#define RELEASE_TEXT_MAX 4096
+#define RELEASE_LIST_MAX 512
+#define RELEASE_TOKEN_MAX 128
+/* VERSION holds one project version and its newline. */
+#define VERSION_FILE_MAX (RELEASE_TOKEN_MAX + 1)
+/* Kernel page sizes a device report may record: powers of two from 1 KiB to
+ * 1 MiB. */
+#define PAGE_SIZE_MIN 1024
+#define PAGE_SIZE_MAX (1024 * 1024)
+/* The earliest year a date may name. */
+#define EARLIEST_YEAR 1970
+/* Positions in an RFC 3339 date (YYYY-MM-DD) and timestamp
+ * (YYYY-MM-DDTHH:MM:SS, an optional fraction, then Z or +HH:MM). Each number
+ * after the year has two digits and follows one separator. */
+enum {
+    DATE_YEAR_DIGITS = 4,
+    DATE_MONTH = DATE_YEAR_DIGITS + 1,
+    DATE_DAY = DATE_MONTH + 3,
+    DATE_CHARS = DATE_DAY + 2,
+    TIME_HOUR = DATE_CHARS + 1,
+    TIME_MINUTE = TIME_HOUR + 3,
+    TIME_SECOND = TIME_MINUTE + 3,
+    TIME_END = TIME_SECOND + 2,
+    OFFSET_HOUR = 1,
+    OFFSET_MINUTE = OFFSET_HOUR + 3,
+    OFFSET_CHARS = OFFSET_MINUTE + 2,
+    FIELD_DIGITS = 2
+};
+_Static_assert(DATE_CHARS == TM_UTC_DATE_CHARS,
+               "a release date is the date part of a UTC timestamp");
+#define LITERAL_LENGTH(s) (sizeof(s) - 1)
+#define REPORTS_DIRECTORY "compatibility/"
+#define MODEL_PREFIX "claude-"
+#define NOTES_SUFFIX ".md"
+
 static _Noreturn void invalid(const char *why) {
     tm_die("release_invalid", why);
 }
 
 static const char *text_field(json_object *obj, const char *key) {
     const char *s = tm_json_string(obj, key);
-    if (!*s || strlen(s) > 4096)
+    if (!*s || strlen(s) > RELEASE_TEXT_MAX)
         invalid("Required release text is empty or too long.");
     for (const unsigned char *p = (const unsigned char *)s; *p; p++)
         if (tm_ascii_control(*p))
@@ -38,12 +76,12 @@ static const char *text_field(json_object *obj, const char *key) {
 }
 static json_object *array_field(json_object *obj, const char *key) {
     json_object *value = tm_json_field(obj, key, json_type_array);
-    if (json_object_array_length(value) > 512)
+    if (json_object_array_length(value) > RELEASE_LIST_MAX)
         invalid("Release metadata contains an excessive list.");
     return value;
 }
 static bool token(const char *s) {
-    if (!s || !*s || strlen(s) > 128)
+    if (!s || !*s || strlen(s) > RELEASE_TOKEN_MAX)
         return false;
     for (; *s; s++)
         if (!(isalnum((unsigned char)*s) || *s == '_' || *s == '-' || *s == '.'))
@@ -51,11 +89,11 @@ static bool token(const char *s) {
     return true;
 }
 static bool project_version(const char *s) {
-    if (!s || !*s || strlen(s) > 128)
+    if (!s || !*s || strlen(s) > RELEASE_TOKEN_MAX)
         return false;
     const char *end = s + strcspn(s, "-+");
     size_t n = (size_t)(end - s);
-    char core[129];
+    char core[RELEASE_TOKEN_MAX + 1];
     memcpy(core, s, n);
     core[n] = 0;
     if (!tm_version_valid(core))
@@ -98,10 +136,12 @@ static int digit_number(const char *s, size_t count) {
     return value;
 }
 static bool date_valid(const char *s) {
-    if (!s || strlen(s) != 10 || s[4] != '-' || s[7] != '-')
+    if (!s || strlen(s) != DATE_CHARS || s[DATE_MONTH - 1] != '-' || s[DATE_DAY - 1] != '-')
         return false;
-    int year = digit_number(s, 4), month = digit_number(s + 5, 2), day = digit_number(s + 8, 2);
-    if (year < 1970 || month < 1 || month > 12 || day < 1)
+    int year = digit_number(s, DATE_YEAR_DIGITS),
+        month = digit_number(s + DATE_MONTH, FIELD_DIGITS),
+        day = digit_number(s + DATE_DAY, FIELD_DIGITS);
+    if (year < EARLIEST_YEAR || month < 1 || month > 12 || day < 1)
         return false;
     static const int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     int max =
@@ -109,18 +149,20 @@ static bool date_valid(const char *s) {
     return day <= max;
 }
 static bool timestamp_valid(const char *s) {
-    if (!s || strlen(s) < 20 || s[10] != 'T' || s[13] != ':' || s[16] != ':')
+    if (!s || strlen(s) < TIME_END + LITERAL_LENGTH("Z") || s[DATE_CHARS] != 'T' ||
+        s[TIME_MINUTE - 1] != ':' || s[TIME_SECOND - 1] != ':')
         return false;
-    char date[11];
-    memcpy(date, s, 10);
-    date[10] = 0;
+    char date[DATE_CHARS + 1];
+    memcpy(date, s, DATE_CHARS);
+    date[DATE_CHARS] = 0;
     if (!date_valid(date))
         return false;
-    int hour = digit_number(s + 11, 2), minute = digit_number(s + 14, 2),
-        second = digit_number(s + 17, 2);
+    int hour = digit_number(s + TIME_HOUR, FIELD_DIGITS),
+        minute = digit_number(s + TIME_MINUTE, FIELD_DIGITS),
+        second = digit_number(s + TIME_SECOND, FIELD_DIGITS);
     if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59)
         return false;
-    const char *p = s + 19;
+    const char *p = s + TIME_END;
     if (*p == '.') {
         p++;
         const char *start = p;
@@ -131,10 +173,10 @@ static bool timestamp_valid(const char *s) {
     }
     if (!strcmp(p, "Z"))
         return true;
-    if (strlen(p) != 6 || (*p != '+' && *p != '-') || p[3] != ':')
+    if (strlen(p) != OFFSET_CHARS || (*p != '+' && *p != '-') || p[OFFSET_MINUTE - 1] != ':')
         return false;
-    hour = digit_number(p + 1, 2);
-    minute = digit_number(p + 4, 2);
+    hour = digit_number(p + OFFSET_HOUR, FIELD_DIGITS);
+    minute = digit_number(p + OFFSET_MINUTE, FIELD_DIGITS);
     return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
 }
 static void ensure_date(const char *s) {
@@ -258,11 +300,11 @@ static void verify_pins(json_object *manifest) {
         invalid("Claude Code needs an exact X.Y.Z version.");
     if (strcmp(text_field(claude, "package"), "@anthropic-ai/claude-code-linux-arm64-musl"))
         invalid("Only the official ARM64 musl package is supported.");
-    char expected[512];
-    snprintf(
-        expected, sizeof expected,
-        "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64-musl/-/claude-code-linux-arm64-musl-%s.tgz",
-        version);
+    static const char tarball_format[] =
+        "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64-musl/-/claude-code-linux-arm64-musl-%s.tgz";
+    /* The version has been checked, so it is at most TM_VERSION_MAX_CHARS. */
+    char expected[sizeof tarball_format + TM_VERSION_MAX_CHARS];
+    snprintf(expected, sizeof expected, tarball_format, version);
     if (strcmp(text_field(claude, "tarball"), expected))
         invalid("Claude archive URL must match its official package and version.");
     verify_sri(text_field(claude, "integrity"));
@@ -329,7 +371,7 @@ static void verify_pin_history(const char *root, json_object *manifest) {
         previous_last = last;
         ensure_date(text_field(entry, "verified_on"));
         const char *relative = text_field(entry, "report");
-        if (strncmp(relative, "compatibility/", 14))
+        if (strncmp(relative, REPORTS_DIRECTORY, LITERAL_LENGTH(REPORTS_DIRECTORY)))
             invalid("Pin history reports must live under compatibility/.");
         char *path = source_path(root, relative);
         json_object *report = tm_json_read(path);
@@ -344,7 +386,8 @@ static void verify_pin_history(const char *root, json_object *manifest) {
         if (strcmp(text_field(report, "provenance"), "maintainer"))
             invalid("Pin history needs maintainer acceptance reports.");
         const char *date = text_field(report, "generated_at");
-        if (!timestamp_valid(date) || strncmp(date, text_field(entry, "verified_on"), 10) > 0)
+        if (!timestamp_valid(date) ||
+            strncmp(date, text_field(entry, "verified_on"), DATE_CHARS) > 0)
             invalid("A pin history report cannot be newer than its verified_on date.");
         json_object *checks = array_field(report, "checks");
         bool passed[sizeof required_checks / sizeof *required_checks] = {false};
@@ -370,13 +413,15 @@ static void verify_pin_history(const char *root, json_object *manifest) {
         struct dirent *item;
         while ((item = readdir(dir))) {
             size_t n = strlen(item->d_name);
-            if (n < 4 || strcmp(item->d_name + n - 3, ".md"))
+            const size_t suffix = LITERAL_LENGTH(NOTES_SUFFIX);
+            if (n <= suffix || strcmp(item->d_name + n - suffix, NOTES_SUFFIX))
                 continue;
-            char release[129];
-            if (n - 3 >= sizeof release)
+            /* A name too long for any project version is not a release note. */
+            char release[TM_VERSION_TEXT_BYTES];
+            if (n - suffix >= sizeof release)
                 continue;
-            memcpy(release, item->d_name, n - 3);
-            release[n - 3] = 0;
+            memcpy(release, item->d_name, n - suffix);
+            release[n - suffix] = 0;
             if (!tm_version_valid(release) || compare_client_versions(release, pinned_since) >= 0)
                 continue;
             size_t covered = 0;
@@ -409,7 +454,7 @@ static void verify_models(json_object *models, const char *client_version) {
     for (size_t i = 0; i < json_object_array_length(documented); i++) {
         json_object *item = json_object_array_get_idx(documented, i);
         const char *id = text_field(item, "id");
-        if (!token(id) || strncmp(id, "claude-", 7))
+        if (!token(id) || strncmp(id, MODEL_PREFIX, LITERAL_LENGTH(MODEL_PREFIX)))
             invalid("Documented model IDs must be explicit Claude IDs.");
         unique_string(seen, id);
         text_field(item, "name");
@@ -440,7 +485,7 @@ static void verify_environment(json_object *report) {
     if (json_object_get_int64(tm_json_field(environment, "android_api", json_type_int)) <= 0)
         invalid("Android API must be recorded as a positive integer.");
     int64_t page = json_object_get_int64(tm_json_field(environment, "page_size", json_type_int));
-    if (page < 1024 || page > 1024 * 1024 || (page & (page - 1)))
+    if (page < PAGE_SIZE_MIN || page > PAGE_SIZE_MAX || (page & (page - 1)))
         invalid("Kernel page size must be recorded exactly.");
     json_object *packages = tm_json_field(environment, "packages", json_type_object);
     for (size_t i = 0; i < sizeof required_packages / sizeof *required_packages; i++)
@@ -524,7 +569,7 @@ static void verify_reports(const char *root, json_object *manifest, json_object 
                    text_field(tm_json_field(manifest, "musl", json_type_object), "version")))
             invalid("Device evidence musl loader version does not match this release.");
         const char *date = text_field(report, "generated_at");
-        if (!timestamp_valid(date) || strncmp(date, verified_on, 10) > 0)
+        if (!timestamp_valid(date) || strncmp(date, verified_on, DATE_CHARS) > 0)
             invalid(
                 "Device evidence needs a valid timestamp no later than the release verification date.");
         const char *provenance = text_field(report, "provenance");
@@ -543,7 +588,8 @@ static void verify_reports(const char *root, json_object *manifest, json_object 
                     passed[k] = !strcmp(status, "PASS");
         }
         json_object_put(ids);
-        bool complete = !strcmp(provenance, "maintainer") && !strncmp(date, verified_on, 10);
+        bool complete =
+            !strcmp(provenance, "maintainer") && !strncmp(date, verified_on, DATE_CHARS);
         for (size_t k = 0; k < sizeof required_checks / sizeof *required_checks; k++)
             complete = complete && passed[k];
         if (complete) {
@@ -731,7 +777,7 @@ int tm_release_main(int argc, char **argv) {
     tm_directory(root, false);
     char *path = source_path(root, "VERSION");
     size_t size;
-    char *version = tm_read_file(path, 129, &size);
+    char *version = tm_read_file(path, VERSION_FILE_MAX, &size);
     free(path);
     while (size && (version[size - 1] == '\n' || version[size - 1] == '\r'))
         version[--size] = 0;
@@ -766,17 +812,21 @@ int tm_release_main(int argc, char **argv) {
         path = source_path(root, "install.sh");
         char *installer = tm_read_file(path, TM_METADATA_MAX, NULL);
         free(path);
-        char declaration[160];
-        snprintf(declaration, sizeof declaration, "\nVERSION=\"%s\"\n", version);
+        /* Each buffer holds its format with room for the longest version. */
+        static const char declaration_format[] = "\nVERSION=\"%s\"\n", heading_format[] = "## %s",
+                          bracket_format[] = "## [%s]";
+        char declaration[sizeof declaration_format + RELEASE_TOKEN_MAX];
+        snprintf(declaration, sizeof declaration, declaration_format, version);
         if (!strstr(installer, declaration))
             invalid("Installer VERSION must match the release.");
         free(installer);
         path = source_path(root, "CHANGELOG.md");
         char *changelog = tm_read_file(path, TM_METADATA_MAX, NULL);
         free(path);
-        char heading[160], bracket[160];
-        snprintf(heading, sizeof heading, "## %s", version);
-        snprintf(bracket, sizeof bracket, "## [%s]", version);
+        char heading[sizeof heading_format + RELEASE_TOKEN_MAX],
+            bracket[sizeof bracket_format + RELEASE_TOKEN_MAX];
+        snprintf(heading, sizeof heading, heading_format, version);
+        snprintf(bracket, sizeof bracket, bracket_format, version);
         bool found = false;
         char *save = NULL;
         for (char *line = strtok_r(changelog, "\n", &save); line;

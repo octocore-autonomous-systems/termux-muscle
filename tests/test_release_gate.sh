@@ -270,4 +270,86 @@ grep -Fq 'Fable été' "$work/notes" || fail 'UTF-8 release text changed'
 grep -Fq "(<${source_url}a%20b%3Cc%3E>)" "$work/notes" || fail 'source link was not percent-encoded'
 set_json "$manifest" models.source "\"$source_url\""
 ((count+=1))
+# Limits written out here independently of src/release.c: text fields of 4096
+# bytes, lists of 512 entries, identifiers of 128 characters, page sizes that
+# are powers of two from 1024 to 1048576, and RFC 3339 dates and timestamps.
+accept() { check; [[ $status == 0 ]] || fail "$1"; reset; }
+reset
+letters() { printf "%${1}s" '' | tr ' ' "${2:-a}"; }
+set_json "$manifest" models.documented.0.name "\"$(letters 4096)\""; accept 'a 4096-byte text field refused'
+set_json "$manifest" models.documented.0.name "\"$(letters 4097)\""; check
+[[ $status != 0 ]] && grep -q 'too long' "$work/error" || fail 'a 4097-byte text field accepted'; reset
+checks_of() {
+    awk -v n="$1" -v extra_id="${2:-}" 'BEGIN { split("install startup_version startup_help shell_tools update rollback uninstall", required, " ")
+        printf "["; for (i = 1; i <= n; i++) { id = i <= 7 ? required[i] : (extra_id != "" && i == n ? extra_id : "extra_" i)
+        printf "%s{\"id\":\"%s\",\"status\":\"PASS\"}", (i > 1 ? "," : ""), id } print "]" }'
+}
+set_json "$report" checks "$(checks_of 512)"; accept 'a 512-entry list refused'
+set_json "$report" checks "$(checks_of 513)"; check
+[[ $status != 0 ]] && grep -q 'excessive list' "$work/error" || fail 'a 513-entry list accepted'; reset
+set_json "$report" checks "$(checks_of 8 "$(letters 128 c)")"; accept 'a 128-character check ID refused'
+set_json "$report" checks "$(checks_of 8 "$(letters 129 c)")"; check
+[[ $status != 0 ]] && grep -q 'Device checks need IDs' "$work/error" || fail 'a 129-character check ID accepted'; reset
+for page in 1024 1048576; do set_json "$report" environment.page_size "$page"; accept "page size $page refused"; done
+for page in 512 2097152 4095 0; do set_json "$report" environment.page_size "$page"; reject "page size $page accepted"; done
+for stamp in "${date}T12:00:00Z" "${date}T00:00:00.5Z" "${date}T23:59:59+05:30" "${date}T12:00:00-00:00"; do
+    set_json "$report" generated_at "\"$stamp\""; accept "timestamp $stamp refused"
+done
+for stamp in "${date}T12:00:00" "${date}T12:00Z" "${date} 12:00:00Z" "${date}T12-00-00Z" "${date}T24:00:00Z" \
+    "${date}T12:60:00Z" "${date}T12:00:60Z" "${date}T12:00:00.Z" "${date}T12:00:00+5:30" "${date}T12:00:00+05:60" \
+    "${date}T12:00:00+0530" "${date}T12:00:00*05:30"; do
+    set_json "$report" generated_at "\"$stamp\""; reject "timestamp $stamp accepted"
+    grep -q 'valid timestamp' "$work/error" || fail "timestamp $stamp refused for another reason"
+done
+dated() {
+    set_json "$manifest" models.checked_documentation_on "\"$1\""
+    set_json "$manifest" verified_on "\"$1\""; set_json "$report" generated_at "\"$1T00:00:00Z\""
+}
+dated 1970-01-01; accept 'the earliest date refused'
+dated 2024-02-29; accept 'a leap day refused'
+dated 2000-02-29; accept 'a 400-year leap day refused'
+for day in 1969-12-31 2026-1-01 2026/01/01 2026-13-01 2026-00-10 2026-04-31 2025-02-29 2026-01-1; do
+    set_json "$manifest" verified_on "\"$day\""; reject "date $day accepted"
+    grep -q 'real YYYY-MM-DD dates' "$work/error" || fail "date $day refused for another reason"
+done
+# Report and verification dates compare as whole YYYY-MM-DD days.
+dated 2024-02-28; set_json "$report" generated_at '"2024-02-29T00:00:00Z"'; reject 'a report a day newer than verified_on accepted'
+grep -q 'no later than the release verification date' "$work/error" || fail 'next-day report refused for another reason'
+set_json "$manifest" models.documented.0.id '"claudette-1"'; reject 'a model ID without the claude- prefix accepted'
+grep -q 'explicit Claude IDs' "$work/error" || fail 'claudette-1 refused for another reason'
+set_json "$manifest" pin_history.0.report '"compatibilityx/report.json"'; reject 'a pin history report outside compatibility/ accepted'
+grep -q 'must live under compatibility/' "$work/error" || fail 'compatibilityx refused for another reason'
+dated 1969-12-31; reject 'a date before 1970 accepted'
+grep -q 'real YYYY-MM-DD dates' "$work/error" || fail '1969 refused for another reason'
+{ printf '%s' "$version"; printf "%$((129 - ${#version}))s" '' | tr ' ' '\n'; } > "$source/VERSION"
+[[ $(wc -c < "$source/VERSION") == 129 ]] || fail 'VERSION fixture size'
+accept 'a 129-byte VERSION file refused'
+printf '\n' >> "$source/VERSION"
+check; [[ $status != 0 ]] && grep -q 'invalid_file' "$work/error" || fail 'a 130-byte VERSION file accepted'
+printf '%s\n' "$version" > "$source/VERSION"; reset
+# A 128-character project version fills every buffer that quotes it: the
+# installer declaration and both CHANGELOG heading forms.
+long="$version-$(letters $((128 - ${#version} - 1)) a)"
+[[ ${#long} == 128 ]] || fail 'long version fixture'
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$repo/src" "-DTM_VERSION=\"$long\"" "${cflags[@]}" \
+    "$work/driver.c" "$repo/src/release.c" "$repo/src/common.c" "${libs[@]}" -o "$work/long-verifier"
+rm -rf -- "$work/long"; cp -R -- "$source" "$work/long"
+printf '%s\n' "$long" > "$work/long/VERSION"
+printf '#!/bin/sh\nVERSION="%s"\n' "$long" > "$work/long/install.sh"
+for heading in "## $long" "## [$long]"; do
+    printf '# Changes\n\n%s\n\nFixture release.\n' "$heading" > "$work/long/CHANGELOG.md"
+    set_json "$work/long/compatibility.json" project_version "\"$long\""
+    set_json "$work/long/compatibility/device.json" project.version "\"$long\""
+    "$work/long-verifier" release-check "$work/long" > "$work/output" 2> "$work/error" || fail "a 128-character version refused with heading $heading"
+    grep -Fq "Release gate PASS: $long" "$work/output" || fail 'long version gate output'
+done
+printf '#!/bin/sh\nVERSION="%sb"\n' "$long" > "$work/long/install.sh"
+if "$work/long-verifier" release-check "$work/long" > "$work/output" 2> "$work/error"; then fail 'an installer declaring a longer version accepted'; fi
+grep -q 'Installer VERSION must match' "$work/error" || fail 'longer installer version refused for another reason'
+printf '#!/bin/sh\nVERSION="%s"\n' "$long" > "$work/long/install.sh"
+printf '# Changes\n\n## [%sb]\n\nFixture release.\n' "$long" > "$work/long/CHANGELOG.md"
+if "$work/long-verifier" release-check "$work/long" > "$work/output" 2> "$work/error"; then fail 'a CHANGELOG heading for a longer version accepted'; fi
+grep -q 'CHANGELOG must contain a heading' "$work/error" || fail 'longer CHANGELOG heading refused for another reason'
+rm -rf -- "$work/long"
+((count+=1))
 printf 'PASS: %s C release-evidence regressions\n' "$count"
