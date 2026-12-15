@@ -25,6 +25,11 @@
 #define REGISTRY "https://registry.npmjs.org/"
 #define RELEASES "https://downloads.claude.ai/claude-code-releases/"
 #define PLATFORM "linux-arm64-musl"
+/* Registry metadata for one version or channel, and Anthropic's signed
+ * manifest and signature for one version. */
+#define METADATA_URL_PREFIX REGISTRY "@anthropic-ai%2fclaude-code-linux-arm64-musl/"
+#define MANIFEST_URL_SUFFIX "/manifest.json"
+#define SIGNATURE_URL_SUFFIX "/manifest.json.sig"
 #define MAX_SIGNATURE_STATUS 16384U
 #define INTERPRETER "/lib/ld-musl-aarch64.so.1"
 #define LIBC "libc.musl-aarch64.so.1"
@@ -32,12 +37,18 @@
 #define MAX_BINARY (512ULL * 1024 * 1024)
 #define MAX_DECODED (768ULL * 1024 * 1024)
 #define MAX_LOADER (8ULL * 1024 * 1024)
+/* The most entries a source archive may list, used or not. */
+#define MAX_ARCHIVE_ENTRIES 10000U
+/* matches() refuses longer text before compiling a pattern. */
+#define MAX_MATCHED_TEXT 2048
+/* The most bytes a detached signature file may have. */
+#define MAX_SIGNATURE_BYTES (64U * 1024U)
 
 static void add_string(json_object *obj, const char *key, const char *value) {
     json_object_object_add(obj, key, json_object_new_string(value));
 }
 static bool matches(const char *value, const char *pattern) {
-    if (!value || strlen(value) > 2048)
+    if (!value || strlen(value) > MAX_MATCHED_TEXT)
         return false;
     regex_t re;
     if (regcomp(&re, pattern, REG_EXTENDED | REG_NOSUB))
@@ -55,11 +66,14 @@ static void exact_array(json_object *obj, const char *key, const char *value) {
         tm_die("invalid_metadata",
                "The package does not identify the supported Linux ARM64 musl platform.");
 }
+/* The official package URL; a version of TM_VERSION_MAX_CHARS fits. */
+#define TARBALL_URL_FORMAT REGISTRY PACKAGE "/-/claude-code-linux-arm64-musl-%s.tgz"
+#define TARBALL_URL_BYTES (sizeof TARBALL_URL_FORMAT - sizeof "%s" + TM_VERSION_TEXT_BYTES)
 static char *tarball_url(const char *version) {
     if (!tm_version_valid(version))
         tm_die("invalid_version", "Choose an exact X.Y.Z Claude Code version.");
-    char *value = tm_alloc(256);
-    snprintf(value, 256, REGISTRY PACKAGE "/-/claude-code-linux-arm64-musl-%s.tgz", version);
+    char *value = tm_alloc(TARBALL_URL_BYTES);
+    snprintf(value, TARBALL_URL_BYTES, TARBALL_URL_FORMAT, version);
     return value;
 }
 /* An npm SHA-512 integrity value as the hex digest that names its cache file. */
@@ -233,18 +247,28 @@ static json_object *ready_plan(json_object *manifest) {
 static bool detached_signature(const char *path) {
     static const char armor[] = "-----BEGIN PGP SIGNATURE-----";
     size_t size;
-    char *text = tm_read_file(path, 65536, &size);
-    unsigned char first = size ? (unsigned char)text[0] : 0, decoded[4];
+    char *text = tm_read_file(path, MAX_SIGNATURE_BYTES, &size);
+    /* Base64 encodes each 3 bytes as 4 characters: one quantum is enough to
+     * read the first packet's tag. */
+    enum { BASE64_QUANTUM_CHARS = 4, BASE64_QUANTUM_BYTES = 3 };
+    unsigned char first = size ? (unsigned char)text[0] : 0, decoded[BASE64_QUANTUM_CHARS];
     if (size >= sizeof armor && !memcmp(text, armor, sizeof armor - 1)) {
         /* Armor headers end at the first empty line; base64 packets follow. */
         const char *body = strstr(text, "\n\n"), *wide = strstr(text, "\r\n\r\n");
         body = body && (!wide || body < wide) ? body + 2 : wide ? wide + 4 : "";
-        first = strlen(body) >= 4 && EVP_DecodeBlock(decoded, (const unsigned char *)body, 4) == 3
+        first = strlen(body) >= BASE64_QUANTUM_CHARS &&
+                        EVP_DecodeBlock(decoded, (const unsigned char *)body,
+                                        BASE64_QUANTUM_CHARS) == BASE64_QUANTUM_BYTES
                     ? decoded[0]
                     : 0;
     }
     free(text);
     return first == 0x88 || first == 0x89 || first == 0x8a || first == 0xc2;
+}
+/* The text after PREFIX when S starts with it, or NULL. */
+static char *after_prefix(char *s, const char *prefix) {
+    size_t length = strlen(prefix);
+    return strncmp(s, prefix, length) ? NULL : s + length;
 }
 /* Anthropic signs each release's manifest.json, and the manifest names the
  * SHA-256 of every platform executable. gpgv checks the detached signature
@@ -261,8 +285,10 @@ static void verify_signature(const char *manifest, const char *signature) {
     if (!slash || slash == home)
         tm_die("unsafe_path", "Signature files need a private working directory.");
     *slash = 0;
-    char *key = tm_alloc(strlen(signature) + 5);
-    snprintf(key, strlen(signature) + 5, "%s.key", signature);
+    static const char key_suffix[] = ".key";
+    size_t key_size = strlen(signature) + sizeof key_suffix;
+    char *key = tm_alloc(key_size);
+    snprintf(key, key_size, "%s%s", signature, key_suffix);
     int fd = open(key, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0)
         tm_die("unsafe_path", "Cannot stage the release key in the working directory.");
@@ -326,12 +352,13 @@ static void verify_signature(const char *manifest, const char *signature) {
     unsigned int good = 0, valid = 0;
     char *save = NULL;
     for (char *line = strtok_r(status, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-        if (strncmp(line, "[GNUPG:] ", 9))
+        /* gpgv --status-fd lines: "[GNUPG:] KEYWORD arguments". */
+        char *word = after_prefix(line, "[GNUPG:] ");
+        if (!word)
             continue;
-        char *word = line + 9;
-        if (!strncmp(word, "GOODSIG ", 8))
+        if (after_prefix(word, "GOODSIG "))
             good++;
-        else if (!strncmp(word, "VALIDSIG ", 9)) {
+        else if (after_prefix(word, "VALIDSIG ")) {
             /* The last field names the primary key that owns the signing key;
              * the one before it is the signature class, 00 for a signature
              * over a binary document such as the manifest. */
@@ -343,10 +370,13 @@ static void verify_signature(const char *manifest, const char *signature) {
             if (!class || strcmp(class + 1, "00"))
                 rejected = true;
             valid++;
-        } else if (!strncmp(word, "BADSIG ", 7) || !strncmp(word, "ERRSIG ", 7) ||
-                   !strncmp(word, "EXPSIG ", 7) || !strncmp(word, "EXPKEYSIG ", 10) ||
-                   !strncmp(word, "REVKEYSIG ", 10) || !strncmp(word, "NO_PUBKEY ", 10))
-            rejected = true;
+        } else {
+            static const char *const refusals[] = {"BADSIG ",    "ERRSIG ",    "EXPSIG ",
+                                                   "EXPKEYSIG ", "REVKEYSIG ", "NO_PUBKEY "};
+            for (size_t i = 0; i < sizeof refusals / sizeof refusals[0]; i++)
+                if (after_prefix(word, refusals[i]))
+                    rejected = true;
+        }
     }
     if (rejected || good != 1 || valid != 1)
         tm_die("signature_invalid",
@@ -407,18 +437,21 @@ static json_object *make_plan(const char *path, const char *selector, const char
         tm_die("invalid_version", "A signed release needs an exact X.Y.Z version.");
     if (!metadata_path) {
         json_object *pending = json_object_new_object();
-        char url[256];
-        snprintf(url, sizeof url, REGISTRY "@anthropic-ai%%2fclaude-code-linux-arm64-musl/%s",
-                 selector);
+        /* Each URL has room for the longest version the selector check admits. */
+        char metadata_url[sizeof METADATA_URL_PREFIX + TM_VERSION_MAX_CHARS],
+            release_url[sizeof RELEASES + TM_VERSION_MAX_CHARS + sizeof SIGNATURE_URL_SUFFIX - 1];
+        snprintf(metadata_url, sizeof metadata_url, "%s%s", METADATA_URL_PREFIX, selector);
         json_object_object_add(pending, "schema", json_object_new_int(1));
         add_string(pending, "status", "metadata_required");
-        add_string(pending, "metadata_url", url);
+        add_string(pending, "metadata_url", metadata_url);
         add_string(pending, "selector", selector);
         if (by_signature) {
-            snprintf(url, sizeof url, RELEASES "%s/manifest.json", selector);
-            add_string(pending, "manifest_url", url);
-            snprintf(url, sizeof url, RELEASES "%s/manifest.json.sig", selector);
-            add_string(pending, "signature_url", url);
+            snprintf(release_url, sizeof release_url, "%s%s%s", RELEASES, selector,
+                     MANIFEST_URL_SUFFIX);
+            add_string(pending, "manifest_url", release_url);
+            snprintf(release_url, sizeof release_url, "%s%s%s", RELEASES, selector,
+                     SIGNATURE_URL_SUFFIX);
+            add_string(pending, "signature_url", release_url);
         }
         json_object_put(plan);
         json_object_put(manifest);
@@ -582,11 +615,21 @@ static char *extract_files(int source_fd, int root, bool musl, int lib, int lice
     struct decoded_reader reader = {.raw = raw, .total = 0};
     if (archive_read_open(tar, &reader, NULL, decoded_read, NULL) != ARCHIVE_OK)
         tm_die("invalid_archive", "Cannot read the bounded tar source.");
+    /* One bit per member taken from the archive. The npm package must hold the
+     * binary and manifest, its license is optional; Alpine's archive must hold
+     * the loader. */
+    enum member {
+        MEMBER_BINARY = 1U << 0,
+        MEMBER_MANIFEST = 1U << 1,
+        MEMBER_LICENSE = 1U << 2,
+        MEMBER_LOADER = 1U << 3,
+    };
+    const unsigned int required = musl ? MEMBER_LOADER : MEMBER_BINARY | MEMBER_MANIFEST;
     unsigned int seen = 0, count = 0;
     char *manifest = NULL;
     int status;
     while ((status = archive_read_next_header(tar, &entry)) != ARCHIVE_EOF) {
-        if (status != ARCHIVE_OK || ++count > 10000)
+        if (status != ARCHIVE_OK || ++count > MAX_ARCHIVE_ENTRIES)
             tm_die("invalid_archive", "The tar source is malformed or has too many entries.");
         char *name = normalized_name(archive_entry_pathname(entry));
         mode_t type = archive_entry_filetype(entry);
@@ -598,19 +641,19 @@ static char *extract_files(int source_fd, int root, bool musl, int lib, int lice
         int parent = root;
         uint64_t maximum = TM_METADATA_MAX;
         if (!musl && !strcmp(name, "package/claude")) {
-            bit = 1;
+            bit = MEMBER_BINARY;
             target = "claude";
             maximum = MAX_BINARY;
         }
         if (!musl && !strcmp(name, "package/package.json"))
-            bit = 2;
+            bit = MEMBER_MANIFEST;
         if (!musl && !strcmp(name, "package/LICENSE.md")) {
-            bit = 4;
+            bit = MEMBER_LICENSE;
             target = "claude-LICENSE.md";
             parent = licenses;
         }
         if (musl && !strcmp(name, "lib/ld-musl-aarch64.so.1")) {
-            bit = 8;
+            bit = MEMBER_LOADER;
             target = "ld-musl-aarch64.so.1";
             parent = lib;
             maximum = MAX_LOADER;
@@ -631,7 +674,7 @@ static char *extract_files(int source_fd, int root, bool musl, int lib, int lice
         int output = -1;
         if (target) {
             output = openat(parent, target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-                            bit == 4 ? 0600 : 0700);
+                            bit == MEMBER_LICENSE ? 0600 : 0700);
             if (output < 0)
                 tm_die("candidate_not_empty",
                        "Candidate output already exists or cannot be safely created.");
@@ -662,12 +705,14 @@ static char *extract_files(int source_fd, int root, bool musl, int lib, int lice
     const void *ignored;
     while (decoded_read(tar, &reader, &ignored) > 0) {
     }
-    if ((musl && !(seen & 8)) || (!musl && (seen & 3) != 3))
+    if ((seen & required) != required)
         tm_die("invalid_archive", "The official archive is missing a required file.");
     archive_read_free(tar);
     archive_read_free(raw);
     return manifest;
 }
+/* The largest dynamic string table read into memory: 16 MiB. */
+#define MAX_DYNAMIC_STRINGS (16ULL * TM_METADATA_MAX)
 static void read_at(int fd, uint64_t size, uint64_t offset, void *buffer, size_t count) {
     if (offset > size || count > size - offset)
         tm_die("invalid_elf", "An ELF structure points outside its source file.");
@@ -731,10 +776,12 @@ static json_object *inspect_elf(const char *path, bool loader) {
     }
     if (!loads || interpreters != (loader ? 0U : 1U) || dynamics > 1 || (!loader && !dynamics))
         tm_die("invalid_elf", "The ELF interpreter or dynamic-linking layout is unsupported.");
+    /* DT_NEEDED, DT_RPATH and DT_RUNPATH entries, each naming a string. */
     struct dynamic_string {
         uint64_t index;
         Elf64_Sxword tag;
     } strings_used[32];
+    const unsigned int strings_max = sizeof strings_used / sizeof strings_used[0];
     uint64_t strings_address = 0, strings_size = 0;
     unsigned int count = 0, needed = 0, addresses = 0, lengths = 0;
     if (dynamics) {
@@ -757,7 +804,7 @@ static json_object *inspect_elf(const char *path, bool loader) {
                 lengths++;
             }
             if (value.d_tag == DT_NEEDED || value.d_tag == DT_RPATH || value.d_tag == DT_RUNPATH) {
-                if (count == 32)
+                if (count == strings_max)
                     tm_die("invalid_elf", "The ELF has too many dynamic dependencies.");
                 if (value.d_tag == DT_NEEDED)
                     needed++;
@@ -771,8 +818,8 @@ static json_object *inspect_elf(const char *path, bool loader) {
     if (needed != (loader ? 0U : 1U))
         tm_die("invalid_elf", "The ELF requires unsupported shared libraries.");
     if (count) {
-        if (addresses != 1 || lengths != 1 || !strings_size ||
-            strings_size > 16 * TM_METADATA_MAX || strings_address > UINT64_MAX - strings_size)
+        if (addresses != 1 || lengths != 1 || !strings_size || strings_size > MAX_DYNAMIC_STRINGS ||
+            strings_address > UINT64_MAX - strings_size)
             tm_die("invalid_elf", "The ELF string table is invalid.");
         uint64_t offset = 0;
         unsigned int mappings = 0;
@@ -885,11 +932,11 @@ static void print_field(const char *path, const char *field) {
         if (!strcmp(field, "status"))
             puts("metadata_required");
         else if (!strcmp(field, "metadata-url"))
-            printf(REGISTRY "@anthropic-ai%%2fclaude-code-linux-arm64-musl/%s\n", selector);
+            printf("%s%s\n", METADATA_URL_PREFIX, selector);
         else if (!strcmp(field, "manifest-url") && tm_version_valid(selector))
-            printf(RELEASES "%s/manifest.json\n", selector);
+            printf("%s%s%s\n", RELEASES, selector, MANIFEST_URL_SUFFIX);
         else if (!strcmp(field, "signature-url") && tm_version_valid(selector))
-            printf(RELEASES "%s/manifest.json.sig\n", selector);
+            printf("%s%s%s\n", RELEASES, selector, SIGNATURE_URL_SUFFIX);
         else
             tm_die("invalid_arguments", "A version must be resolved before reading source fields.");
     } else {
@@ -946,9 +993,13 @@ static int newest_first(const void *left, const void *right) {
                             ((const struct available *)left)->version);
 }
 /* Registry text reaches the terminal, so only plain tag names are shown. */
+/* npm dist-tag names shown beside a version, such as latest or stable. */
+#define MAX_TAG_NAME 32
+/* The largest explicit --limit for the available listing. */
+#define MAX_LISTING_LIMIT 10000UL
 static bool tag_name_valid(const char *name) {
     size_t length = strlen(name);
-    if (!length || length > 32)
+    if (!length || length > MAX_TAG_NAME)
         return false;
     for (const char *p = name; *p; p++)
         if (!islower((unsigned char)*p) && !isdigit((unsigned char)*p) && !strchr("._-", *p))
@@ -995,7 +1046,7 @@ static void list_available(const char *manifest_path, const char *metadata_path,
         char *end;
         errno = 0;
         unsigned long value = strtoul(limit_text, &end, 10);
-        if (errno || !*limit_text || *end || !value || value > 10000)
+        if (errno || !*limit_text || *end || !value || value > MAX_LISTING_LIMIT)
             tm_die("invalid_arguments", "Use a positive listing limit or all.");
         limit = value;
     }
@@ -1142,7 +1193,10 @@ static void list_available(const char *manifest_path, const char *metadata_path,
         }
         char notes[512] = "", tested[160] = "";
         size_t used = 0;
-        const char *parts[8];
+        /* Up to four tags, then the device-tested, unchecked, deprecated and
+         * unpublished notes. */
+        enum { TAG_NOTES_MAX = 4, OTHER_NOTES = 4 };
+        const char *parts[TAG_NOTES_MAX + OTHER_NOTES];
         size_t n = 0;
         if (entry->pinned)
             snprintf(tested, sizeof tested, "pinned: device-tested with this Termux Muscle");
@@ -1163,7 +1217,7 @@ static void list_available(const char *manifest_path, const char *metadata_path,
             else
                 snprintf(tested, sizeof tested, "device-tested with an earlier Termux Muscle");
         }
-        for (size_t k = 0; k < json_object_array_length(entry->tags) && n < 4; k++)
+        for (size_t k = 0; k < json_object_array_length(entry->tags) && n < TAG_NOTES_MAX; k++)
             parts[n++] = json_object_get_string(json_object_array_get_idx(entry->tags, k));
         if (tested[0])
             parts[n++] = tested;

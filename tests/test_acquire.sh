@@ -68,6 +68,18 @@ for case in alphabet short long padding noncanonical; do
 done
 pass 'SHA-512 integrity: canonical value and cache keys accepted; alphabet, length, padding and non-canonical bits refused'
 
+# The longest version, 48 characters, still names the official package URL.
+long_version=1.2.$(printf '9%.0s' {1..44})
+sed "s/2\.1\.270/$long_version/g" "$valid/compatibility.json" > "$test_work/long-version.json"
+[[ $("$TM_CORE" json-get "$test_work/long-version.json" claude.tarball) == *"-$long_version.tgz" ]]
+"$TM_CORE" acquire-plan "$test_work/long-version.json" pinned pinned > "$test_work/long-version-plan.json"
+[[ $("$TM_CORE" json-get "$test_work/long-version-plan.json" version) == "$long_version" ]]
+"$TM_CORE" acquire-plan "$valid/compatibility.json" "$long_version" signed > "$test_work/long-version-pending.json"
+[[ $("$TM_CORE" json-get "$test_work/long-version-pending.json" metadata_url) == "https://registry.npmjs.org/@anthropic-ai%2fclaude-code-linux-arm64-musl/$long_version" ]]
+[[ $("$TM_CORE" json-get "$test_work/long-version-pending.json" manifest_url) == "https://downloads.claude.ai/claude-code-releases/$long_version/manifest.json" ]]
+[[ $("$TM_CORE" json-get "$test_work/long-version-pending.json" signature_url) == "https://downloads.claude.ai/claude-code-releases/$long_version/manifest.json.sig" ]]
+pass 'a 48-character version keeps its exact package, registry, manifest and signature URLs'
+
 for mode in rpath-first runpath-first; do
     fixture "$mode"
     "$TM_CORE" acquire-plan "$test_work/$mode/compatibility.json" pinned pinned > "$test_work/$mode/plan.json"
@@ -95,6 +107,52 @@ for mode in wrong-arch wrong-interpreter wrong-dependency wrong-searchpath-first
     must_fail invalid_elf "$TM_CORE" acquire-extract "$test_work/$mode/plan.json" "$test_work/$mode/npm.tgz" "$test_work/$mode/musl.apk" "$test_work/$mode/release"
     pass "reject $mode despite matching archive and payload hashes"
 done
+# Archive members: the npm package needs the binary and manifest once each,
+# the license is optional, and Alpine's archive needs the loader.
+for mode in missing-binary missing-manifest duplicate-manifest; do
+    fixture "$mode"
+    "$TM_CORE" acquire-plan "$test_work/$mode/compatibility.json" pinned pinned > "$test_work/$mode/plan.json"
+    mkdir -- "$test_work/$mode/release"
+    expected=invalid_archive; [[ $mode != duplicate-* ]] || expected=unsafe_archive
+    must_fail "$expected" "$TM_CORE" acquire-extract "$test_work/$mode/plan.json" "$test_work/$mode/npm.tgz" "$test_work/$mode/musl.apk" "$test_work/$mode/release"
+    [[ ! -e "$test_work/$mode/release/payload.json" ]]
+done
+# 10000 entries in all are read; one more is refused. Written out here,
+# independently of src/acquire.c.
+for mode in no-license entries-10000 entries-10001; do
+    fixture "$mode"
+    "$TM_CORE" acquire-plan "$test_work/$mode/compatibility.json" pinned pinned > "$test_work/$mode/plan.json"
+    mkdir -- "$test_work/$mode/release"
+    if [[ $mode == entries-10001 ]]; then
+        must_fail invalid_archive "$TM_CORE" acquire-extract "$test_work/$mode/plan.json" "$test_work/$mode/npm.tgz" "$test_work/$mode/musl.apk" "$test_work/$mode/release"
+        [[ $(<"$test_work/rejected.err") == *'too many entries'* ]] || fail 'entry limit rejected for another reason'
+        continue
+    fi
+    "$TM_CORE" acquire-extract "$test_work/$mode/plan.json" "$test_work/$mode/npm.tgz" "$test_work/$mode/musl.apk" "$test_work/$mode/release" > /dev/null
+    cmp -- "$test_work/$mode/original-claude" "$test_work/$mode/release/claude"
+done
+[[ ! -e "$test_work/no-license/release/licenses/claude-LICENSE.md" ]]
+pass 'archive members: binary and manifest required once, license optional, 10000 entries read and 10001 refused'
+
+# The dynamic table: up to 32 DT_NEEDED, DT_RPATH and DT_RUNPATH references,
+# a terminator, whole entries and one string table.
+for mode in dynamic-references-32 dynamic-references-33 dynamic-unterminated dynamic-misaligned dynamic-two-string-tables; do
+    fixture "$mode"
+    "$TM_CORE" acquire-plan "$test_work/$mode/compatibility.json" pinned pinned > "$test_work/$mode/plan.json"
+    mkdir -- "$test_work/$mode/release"
+    case $mode in
+        dynamic-references-32)
+            "$TM_CORE" acquire-extract "$test_work/$mode/plan.json" "$test_work/$mode/npm.tgz" "$test_work/$mode/musl.apk" "$test_work/$mode/release" > /dev/null
+            continue ;;
+        dynamic-references-33) expected='too many dynamic dependencies' ;;
+        dynamic-unterminated) expected='has no terminator' ;;
+        dynamic-misaligned) expected='dynamic table is invalid' ;;
+        dynamic-two-string-tables) expected='string table is invalid' ;;
+    esac
+    must_fail invalid_elf "$TM_CORE" acquire-extract "$test_work/$mode/plan.json" "$test_work/$mode/npm.tgz" "$test_work/$mode/musl.apk" "$test_work/$mode/release"
+    [[ $(<"$test_work/rejected.err") == *"$expected"* ]] || fail "$mode rejected for another reason"
+done
+pass 'dynamic tables: 32 references accepted; 33, no terminator, partial entries and two string tables refused'
 for mode in wrong-binary-hash wrong-loader-hash; do
     fixture "$mode"
     "$TM_CORE" acquire-plan "$test_work/$mode/compatibility.json" pinned pinned > "$test_work/$mode/plan.json"
@@ -318,6 +376,24 @@ must_fail signature_invalid "$TM_CORE" acquire-plan "$signed/compatibility.json"
 : > "$signed/empty.sig"
 must_fail signature_invalid "$TM_CORE" acquire-plan "$signed/compatibility.json" 2.1.295 signed "$signed/registry.json" "$signed/manifest.json" "$signed/empty.sig"
 [[ ! -e "$signed/foreign.sig.key" && ! -e "$signed/truncated.sig.key" && ! -e "$signed/empty.sig.key" ]] || fail 'staged release key was left behind after a rejection'
+# A signature file may have 64 KiB (65536 bytes); a larger one is refused
+# before gpgv runs. An armored body needs one full base64 quantum (4
+# characters) to name its first packet.
+{ cat "$signed/manifest.json.sig"; head -c $((65536 - $(stat -c %s "$signed/manifest.json.sig"))) /dev/zero; } > "$signed/padded.sig"
+[[ $(stat -c %s "$signed/padded.sig") == 65536 ]]
+# gpgv decides what trailing zeros mean; only the size check is asserted here.
+if ! "$TM_CORE" acquire-plan "$signed/compatibility.json" 2.1.295 signed "$signed/registry.json" "$signed/manifest.json" "$signed/padded.sig" \
+    > "$signed/padded-plan.json" 2> "$test_work/rejected.err"; then
+    [[ $(<"$test_work/rejected.err") == *signature_invalid* ]] || fail 'a 64 KiB signature was refused for its size'
+fi
+printf '\0' >> "$signed/padded.sig"
+must_fail invalid_file "$TM_CORE" acquire-plan "$signed/compatibility.json" 2.1.295 signed "$signed/registry.json" "$signed/manifest.json" "$signed/padded.sig"
+# The recorded signature is armored; its packets alone are a binary signature.
+sed -n '/^$/,/^[=-]/p' "$signed/manifest.json.sig" | sed '/^$/d;/^[=-]/d' | base64 -d > "$signed/binary.sig"
+"$TM_CORE" acquire-plan "$signed/compatibility.json" 2.1.295 signed "$signed/registry.json" "$signed/manifest.json" "$signed/binary.sig" > "$signed/binary-plan.json"
+[[ $("$TM_CORE" json-get "$signed/binary-plan.json" verified) == true ]] || fail 'binary signature not admitted'
+printf '%s\n' '-----BEGIN PGP SIGNATURE-----' '' 'iQE' > "$signed/short-armor.sig"
+must_fail 'not a detached signature' "$TM_CORE" acquire-plan "$signed/compatibility.json" 2.1.295 signed "$signed/registry.json" "$signed/manifest.json" "$signed/short-armor.sig"
 pass 'tampered manifest, another signer, and damaged or empty signatures are rejected'
 
 # The release key also signs inline documents. One of those is not a detached
@@ -346,6 +422,10 @@ replay() {
 replay "$goodsig"$'\n'"$validsig" > "$signed/replayed-plan.json"
 cmp -- "$signed/plan.json" "$signed/replayed-plan.json"
 must_fail signature_invalid replay "$goodsig"$'\n'"$validsig" 1
+# A keyword is a whole word after the "[GNUPG:] " tag: longer keywords that
+# share a prefix, and a tag without its space, are other lines.
+replay "$goodsig"$'\n'"$validsig"$'\n''[GNUPG:] GOODSIGEXTRA x'$'\n''[GNUPG:] BADSIGNATURE x'$'\n''[GNUPG:]GOODSIG x' > "$signed/prefixed-plan.json"
+cmp -- "$signed/plan.json" "$signed/prefixed-plan.json"
 must_fail signature_invalid replay "$goodsig"
 must_fail signature_invalid replay "$validsig"
 must_fail signature_invalid replay ''
@@ -747,6 +827,21 @@ printf '%s\n' '{"version":"2.1.8","compatibility_status":"signed"}' > "$root/rel
     grep -Fxq '2.1.8      2026-01-08  installed' || fail 'signed installed release flagged'
 printf '%s\n' '{"schema":1,"claude":{"version":"2.1.10","package":"@anthropic-ai/claude-code-linux-arm64-musl"},"pin_history":[{"version":"2.1.9","project_versions":{"first":"0.2.0","last":"0.2.0"}}]}' > "$listing/single.json"
 "$TM_CORE" acquire-available "$listing/single.json" "$listing/registry.json" "$fresh" all text | grep -Fxq '2.1.9      2026-01-09                  stable, device-tested with Termux Muscle 0.2.0' || fail 'single-release history label'
+
+# Limits written out here: a listing limit up to 10000, tag names up to 32
+# characters, four tags beside a version and every other note at once.
+"$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/registry.json" "$fresh" 10000 text > /dev/null
+must_fail invalid_arguments "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/registry.json" "$fresh" 10001 text
+tag32=abcdefghijklmnopqrstuvwxyz012345 tag33=abcdefghijklmnopqrstuvwxyz0123456
+printf '%s\n' '{"schema":1,"claude":{"version":"2.1.10","package":"@anthropic-ai/claude-code-linux-arm64-musl"},"pin_history":[{"version":"2.1.8","project_versions":{"first":"0.1.0","last":"0.1.0"}}]}' > "$listing/notes.json"
+printf '{"name":"@anthropic-ai/claude-code-linux-arm64-musl","dist-tags":{"t1":"2.1.8","t2":"2.1.8","t3":"2.1.8","t4":"2.1.8","t5":"2.1.8","%s":"2.1.10","%s":"2.1.10"},"versions":{"2.1.8":{"deprecated":"x"},"2.1.10":{}},"time":{"2.1.8":"2026-01-08T00:00:00.000Z"}}\n' "$tag32" "$tag33" > "$listing/notes-registry.json"
+printf '%s\n' '{"version":"2.1.8","compatibility_status":"unverified"}' > "$root/releases/$old/payload.json"
+"$TM_CORE" acquire-available "$listing/notes.json" "$listing/notes-registry.json" "$root" all text > "$listing/notes.txt"
+grep -Fxq '2.1.8      2026-01-08  installed       t1, t2, t3, t4, device-tested with Termux Muscle 0.1.0, installed without the signature check, deprecated by Anthropic' "$listing/notes.txt" || fail 'combined notes'
+grep -Fxq "2.1.10     -                           $tag32, pinned: device-tested with this Termux Muscle" "$listing/notes.txt" || fail '32-character tag'
+! grep -Fq "$tag33" "$listing/notes.txt" || fail '33-character tag shown'
+grep -Fxq '2.1.7      -           active          no longer published' "$listing/notes.txt" || fail 'unpublished note'
+printf '%s\n' '{"version":"2.1.8","compatibility_status":"signed"}' > "$root/releases/$old/payload.json"
 
 printf '%s\n' '{"name":"@evil/claude-code-linux-arm64-musl","versions":{}}' > "$listing/other.json"
 must_fail invalid_metadata "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/other.json" "$fresh" all text
