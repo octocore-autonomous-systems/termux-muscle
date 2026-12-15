@@ -20,7 +20,7 @@ The initial implementation does **not copy source code** from these projects. Ou
 Release archives contain this project's source and notices, not Claude Code or a bundled Linux distribution. Installation retrieves verified payloads from the sources recorded in [compatibility.json](compatibility.json).
 
 - **Claude Code:** supplied by Anthropic through its official npm registry package. It retains Anthropic's licenses, terms and access requirements. This project's MPL does not relicense Claude Code.
-- **musl:** a separately downloaded Alpine Linux release archive supplies the loader; nothing else in the archive is installed. See [musl's copyright notice](https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT) and the package metadata inside the archive. This project does not alter the loader bytes.
+- **musl:** a separately downloaded Alpine Linux release archive supplies the loader; nothing else in the archive is installed. See [musl's copyright notice](https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT) and the package metadata inside the archive. The PRoot backend runs the loader unchanged. The default native backend replaces three constants in its own copy of the loader, and the result is pinned as `musl.native_loader_sha256`; see [what each backend changes](docs/architecture.md#launch-two-backends).
 - **Termux, PRoot and system utilities:** installed by Termux's package manager under their respective licenses. See [Termux packages](https://github.com/termux/termux-packages) and [PRoot](https://github.com/proot-me/proot).
 - **json-c, libarchive and OpenSSL:** provide JSON, archive and cryptographic routines through Termux packages. Their upstream licenses remain applicable; the project links the installed libraries rather than vendoring their source. See [json-c](https://github.com/json-c/json-c), [libarchive](https://github.com/libarchive/libarchive) and [OpenSSL](https://github.com/openssl/openssl).
 
@@ -35,6 +35,9 @@ The build and runtime also depend on the following separately installed software
 | GNU tar and gzip | Source-release packaging and bootstrap extraction | [tar](https://www.gnu.org/software/tar/), [gzip](https://www.gnu.org/software/gzip/) |
 | GNU diffutils | Compare exact bytes in mandatory regression tests | [diffutils](https://www.gnu.org/software/diffutils/) |
 | curl | HTTPS downloads | [curl copyright and license](https://curl.se/docs/copyright.html) |
+| patchelf | Set the loader path of a native-backend release's executable | [patchelf](https://github.com/NixOS/patchelf) |
+| gpgv (GnuPG) | Verify Anthropic's signature on a release manifest | [GnuPG](https://gnupg.org/) |
+| mandoc | Manual viewer and index (`man`) | [mandoc](https://mandoc.bsd.lv/) |
 | ripgrep | Native search used by Claude Code | [ripgrep licensing and third-party notices](https://github.com/BurntSushi/ripgrep/blob/master/COPYING) |
 | Mozilla CA certificate bundle | HTTPS trust roots supplied by Termux | [Bundle provenance and licensing](https://curl.se/docs/caextract.html) |
 | zlib | Compression support used by installed libraries | [zlib license](https://zlib.net/zlib_license.html) |

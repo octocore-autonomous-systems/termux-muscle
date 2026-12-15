@@ -2,7 +2,7 @@
 
 There are three different kinds of evidence: deterministic regression tests, device checks and authenticated model/workflow tests. Keep them separate in issues, PRs and release notes.
 
-The [0.3.2 Samsung Galaxy S26 Ultra report](../compatibility/galaxy-s26-ultra-0.3.2-20260924.md) adds fresh release evidence for the exit status contract. The [0.3.1 Samsung Galaxy S26 Ultra report](../compatibility/galaxy-s26-ultra-0.3.1-20260924.md) records fresh private source and authenticated tool checks, including an isolated startup retry. The [0.3.0 Samsung Galaxy S26 Ultra report](../compatibility/galaxy-s26-ultra-0.3.0-20260924.md) adds fresh isolated startup, private source lifecycle and authenticated Sonnet tool evidence. It does not reverify command takeover or manual discovery. The [0.2.0 Samsung Galaxy S26 Ultra report](../compatibility/galaxy-s26-ultra-0.2.0-20260915.md) contains fresh native command/manual and runtime lifecycle observations plus a separate authenticated Sonnet tool workflow. It distinguishes that actual Claude tool evidence from the local namespace probe, and source bootstrap from public installer delivery. The unchanged 2026-09-14 report identifies project 0.1.0 and retains that release's paid workflow/model observations.
+The [device compatibility matrix](device-compatibility.md) links the dated report for every release and summarizes what each one covered. A report keeps the scope it was written with: a later release does not relabel earlier evidence, and earlier model observations remain historical.
 
 ## One-command volunteer report
 
@@ -35,7 +35,7 @@ Every check has an ID and **PASS**, **FAIL** or **SKIP**. Reports distinguish ma
 
 A report for one exact configuration does not certify all versions of that phone, Android or Termux. When any of them changes, preserve the old report and add a new dated one.
 
-For 0.2.0, installation evidence must also show that an ordinary `claude --version` selects the accepted runtime and that `man termux-muscle` discovers the installed page. A direct invocation of the owned runtime or a manual by full pathname does not prove normal command or manual discovery.
+Since 0.2.0, evidence for command takeover and manual discovery must also show that an ordinary `claude --version` selects the accepted runtime and that `man termux-muscle` discovers the installed page. A direct invocation of the owned runtime or a manual by full pathname does not prove normal command or manual discovery.
 
 ## Optional authenticated checks
 
@@ -59,7 +59,7 @@ make check
 bash scripts/build_release.sh --output dist
 ```
 
-The C and Bash unit/regression suite uses temporary directories, fake downloads and subprocess fixtures. It needs no account and makes no network or model requests. Bootstrap tests execute the actual shell script with a mocked platform and package manager. Release tests inspect real generated source archives, checksums and release-gate behavior. No Python test runner or fixture generator is required.
+The C and Bash unit/regression suite uses temporary directories, fake downloads and subprocess fixtures. It needs no account and makes no network or model requests. Bootstrap tests execute the actual shell script with a mocked platform and package manager. Release tests inspect real generated source archives, checksums and release-gate behavior. `make check` needs no Python test runner or fixture generator. CI also runs three maintainer checks that need Python 3: `scripts/cli_schema.py --check`, `scripts/readme_compatibility.py --check` and the unit tests in `tests/dev`.
 
 GitHub Actions checks the C/Bash suite with GCC and Clang on Linux and compares repeated source builds. Release tags must also pass the device-evidence gate. Linux CI is a separate result from Android device acceptance.
 
@@ -73,7 +73,7 @@ New command/manual regressions must cover the normal executable PATH winner, pre
 
 ## Maintainer device acceptance
 
-Acceptance installs the project pin (`bootstrap --claude-version pinned`), because the report describes the release this project version ships as its tested baseline; an ordinary installation follows Anthropic's channel instead. The whole lifecycle runs on the project's default backend. The authenticated fixture records whether the tool process is traced (`untraced_tools`, which must be 0 on the native backend), and afterwards the other backend is installed from the same verified cache and must pass the isolated startup checks (`alternate_backend`), so the fallback is known to start on the device. Use dedicated disposable root, home and command/manual destinations. Normal 0.2.0 installation claims executable Claude entries, so a disposable data root alone does not isolate that behavior: the prefix, home-bin and executable PATH winner must all be controlled fixtures. Use `--no-link` for runtime-only checks that still share a real command prefix, and test automatic takeover separately with disposable commands. Record the exact installed package versions and source commit. Exercise the public bootstrap, `claude --version`, help, interactive session, shell/shebang and file tools, nested execution, optional package-manager/MCP fixtures, update failure, successful update, rollback, offline repair and uninstall.
+`scripts/maintainer_acceptance.sh` runs this acceptance (`--preflight` prints its plan, `--model ID` adds the authenticated check). It installs the project pin (`bootstrap --claude-version pinned`), because the report describes the release this project version ships as its tested baseline; an ordinary installation follows Anthropic's channel instead. The whole lifecycle runs on the project's default backend. The authenticated fixture records whether the tool process is traced (`untraced_tools`, which must be 0 on the native backend), and afterwards the other backend is installed from the same verified cache and must pass the isolated startup checks (`alternate_backend`), so the fallback is known to start on the device. Use dedicated disposable root, home and command/manual destinations. Normal installation claims executable Claude entries, so a disposable data root alone does not isolate that behavior: the prefix, home-bin and executable PATH winner must all be controlled fixtures. Use `--no-link` for runtime-only checks that still share a real command prefix, and test automatic takeover separately with disposable commands. Record the exact installed package versions and source commit. Exercise the public bootstrap, `claude --version`, help, interactive session, shell/shebang and file tools, nested execution, optional package-manager/MCP fixtures, update failure, successful update, rollback, offline repair and uninstall.
 
 Include sentinel files outside the owned root and a foreign launcher fixture so removal proves preservation, not just deletion. Check original vendor hashes. Exercise signal handling and interrupted maintenance using bounded fixtures. Review reports before committing them.
 
@@ -89,7 +89,7 @@ For ordinary self-update, capture stdout and stderr separately. Stage messages, 
 
 The release gate requires a matching maintainer report with PASS for `install`, `startup_version`, `startup_help`, `shell_tools`, `update`, `rollback` and `uninstall`, plus exact platform/software metadata. It rejects stale project/runtime versions and missing, skipped or failed required checks. Release assertions remain the maintainer's responsibility: a JSON label cannot replace the actual test run.
 
-The 0.3.2 manifest references only its matching report. Earlier reports cannot satisfy a new release's required checks. A namespace probe must not turn `shell_tools` into PASS: the 0.3.2 result comes from a separate Sonnet-issued tool call and independently checked result. Prior Opus and mixed Fable observations remain dated historical evidence and are not relabeled as new model checks.
+A release's manifest references only its matching report. Earlier reports cannot satisfy a new release's required checks. A namespace probe must not turn `shell_tools` into PASS: the result comes from a separate authenticated tool call, made with the model the report names, and an independently checked result. Earlier model observations, including mixed Fable results, remain dated historical evidence and are not relabeled as new model checks.
 
 ## Isolated startup acceptance
 

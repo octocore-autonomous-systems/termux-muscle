@@ -75,6 +75,14 @@ make check
 bash scripts/build_release.sh --output dist
 ```
 
+CI also runs maintainer checks that need Python 3. Run them when you change the CLI, `compatibility.json`, release notes or the scripts they test:
+
+```sh
+python3 -B scripts/cli_schema.py --check
+python3 -B scripts/readme_compatibility.py --check
+python3 -B -m unittest discover -s tests/dev -p 'test_*.py'
+```
+
 Run the source CLI with `bash bin/termux-muscle --help`. The installed launcher uses your Termux Bash path; `/usr/bin/env` is not assumed to exist on Android.
 
 For shell/bootstrap, storage, download or runtime changes, add a regression that reproduces the original failure and checks recovery behavior. Use temporary roots; tests must not change your real launchers, credentials or Claude installation. See [testing.md](docs/testing.md) for device and authenticated tests.
