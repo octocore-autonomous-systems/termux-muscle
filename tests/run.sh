@@ -11,6 +11,14 @@ export TM_CORE="$PWD/build/tm-core"
 # launcher honours the first two as overrides and keeps the third, so a
 # fixture launch must not inherit them from the session running this suite.
 unset TM_RESOLV_CONF SSL_CERT_FILE CLAUDE_CODE_TMPDIR
+# A self-update builds and runs this suite under ulimit -f 65536: 64 MiB in
+# Bash's 1024-byte blocks (lib/tooling.sh). Apply the same bound here, so a
+# test that writes a larger file fails in make check and CI, not on a device.
+self_update_file_blocks=65536
+file_blocks=$(ulimit -f)
+if [[ $file_blocks == unlimited ]] || ((file_blocks > self_update_file_blocks)); then
+    ulimit -f "$self_update_file_blocks"
+fi
 # A self-update runs this suite with its stage-event and progress variables
 # set and progress on FD 3. Only this runner reports progress: some tests run
 # nested installers, which must not see the caller's variables or files.
