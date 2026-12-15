@@ -239,4 +239,19 @@ grep -Fq '&lt;script&gt;' "$work/notes" || fail 'HTML was not escaped'
 grep -Fq '\|' "$work/notes" || fail 'table syntax was not escaped'
 [[ ! -e "$source/NEVER" ]] || fail 'metadata was executed'
 ((count+=1))
+# Release text refuses ASCII controls (0x1f and DEL 0x7f) but keeps UTF-8; a
+# space in the model source link is percent-encoded with the angle brackets.
+for control in '\u001f' '\u007f'; do
+    set_json "$manifest" models.documented.0.name "\"Fable${control}x\""
+    if "$work/verifier" release-notes "$source" > "$work/notes" 2> "$work/error"; then fail "control $control accepted"; fi
+    grep -q 'control characters' "$work/error" || fail "control $control refused for another reason"
+done
+set_json "$manifest" models.documented.0.name '"Fable \u00e9t\u00e9"'
+source_url=$("$TM_CORE" json-get "$manifest" models.source)
+set_json "$manifest" models.source "\"${source_url}a b<c>\""
+"$work/verifier" release-notes "$source" > "$work/notes" 2> "$work/error" || fail 'UTF-8 release text refused'
+grep -Fq 'Fable été' "$work/notes" || fail 'UTF-8 release text changed'
+grep -Fq "(<${source_url}a%20b%3Cc%3E>)" "$work/notes" || fail 'source link was not percent-encoded'
+set_json "$manifest" models.source "\"$source_url\""
+((count+=1))
 printf 'PASS: %s C release-evidence regressions\n' "$count"

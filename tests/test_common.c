@@ -103,6 +103,10 @@ int main(void) {
                           build) == TM_MUSL_SOURCE_RELEASE);
     assert(tm_musl_source(TM_ALPINE "v3.24/main/aarch64/musl-1.2.6-r3.apk", build) ==
            TM_MUSL_SOURCE_PACKAGE);
+    /* Branch and release numbers have up to four digits. */
+    assert(tm_musl_source(TM_ALPINE "v3456.2345/releases/aarch64/"
+                                    "alpine-minirootfs-3456.2345.4444-aarch64.tar.gz",
+                          build) == TM_MUSL_SOURCE_RELEASE);
     const char *refused[] = {
         "", TM_ALPINE,
         /* The package of another build than the pin names. */
@@ -116,6 +120,7 @@ int main(void) {
         TM_ALPINE "v3.24/releases/aarch64/alpine-minirootfs-3.24.-aarch64.tar.gz",
         TM_ALPINE "v3.24/releases/aarch64/alpine-minirootfs-3.24.04-aarch64.tar.gz",
         TM_ALPINE "v3.24/releases/aarch64/alpine-minirootfs-3.24.44444-aarch64.tar.gz",
+        TM_ALPINE "v34567.24/releases/aarch64/alpine-minirootfs-34567.24.4-aarch64.tar.gz",
         TM_ALPINE "v3/releases/aarch64/alpine-minirootfs-3.4-aarch64.tar.gz",
         TM_ALPINE "v03.24/releases/aarch64/alpine-minirootfs-03.24.4-aarch64.tar.gz",
         /* Another architecture or product, or anything after the file name. */
@@ -144,6 +149,11 @@ int main(void) {
     assert(tm_musl_source(TM_ALPINE "v3.24/main/aarch64/musl-1.2.6-r3.apk", NULL) ==
            TM_MUSL_SOURCE_INVALID);
     puts("PASS C unit: a musl loader pin is an exact Alpine release archive or package address");
+    /* Every byte below the space and DEL are ASCII controls; the space, the
+     * other printable characters and UTF-8 bytes are not. */
+    for (unsigned c = 0; c <= 0xff; c++)
+        assert(tm_ascii_control((unsigned char)c) == (c <= 0x1f || c == 0x7f));
+    puts("PASS C unit: ASCII controls are 0x00 to 0x1f and 0x7f, never the space or UTF-8 bytes");
     const char *bad[] = {"{", "[]", "{}{}", "{\"x\":NaN}", "{\"x\":1,}", "{\"x\":\"\xff\"}"};
     for (size_t i = 0; i < sizeof bad / sizeof *bad; i++)
         rejects_json(bad[i], strlen(bad[i]));
@@ -162,6 +172,26 @@ int main(void) {
     for (int i = 0; i < 40; i++)
         deep[at++] = '}';
     rejects_json(deep, at);
+    /* 32 levels are accepted and 33 are not, written out here independently
+     * of TM_JSON_MAX_DEPTH. A member's scalar value is a level of its own:
+     * 32 empty objects or 31 objects around a number make 32. */
+    for (int levels = 32; levels <= 33; levels++)
+        for (int scalar = 0; scalar <= 1; scalar++) {
+            int objects = levels - scalar;
+            at = 0;
+            for (int i = 1; i < objects; i++) {
+                memcpy(deep + at, "{\"x\":", 5);
+                at += 5;
+            }
+            memcpy(deep + at, scalar ? "{\"x\":0}" : "{}", scalar ? 7 : 2);
+            at += scalar ? 7 : 2;
+            for (int i = 1; i < objects; i++)
+                deep[at++] = '}';
+            if (levels == 33)
+                rejects_json(deep, at);
+            else
+                json_object_put(tm_json_parse(deep, at));
+        }
     const char *valid = "{\"quoted\":\"$(false)\",\"n\":1}\n";
     json_object *j = tm_json_parse(valid, strlen(valid));
     assert(!strcmp(tm_json_string(j, "quoted"), "$(false)"));

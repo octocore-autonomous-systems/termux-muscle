@@ -572,7 +572,7 @@ static char *normalized_name(const char *raw) {
     if (!raw || !*raw || strlen(raw) >= PATH_MAX || raw[0] == '/')
         tm_die("unsafe_archive", "The archive contains an unsafe entry path.");
     for (const unsigned char *p = (const unsigned char *)raw; *p; p++)
-        if (*p == '\\' || *p < 32 || *p == 127)
+        if (*p == '\\' || tm_ascii_control(*p))
             tm_die("unsafe_archive", "The archive contains invalid path bytes.");
     char *copy = tm_strdup(raw), *out = tm_alloc(strlen(raw) + 1), *save = NULL;
     for (char *part = strtok_r(copy, "/", &save); part; part = strtok_r(NULL, "/", &save)) {

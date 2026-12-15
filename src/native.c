@@ -208,7 +208,7 @@ json_object *tm_native_install(const char *release, const char *expected_loader)
     /* The loader splits its preload list at spaces and colons, so a release
      * path containing one could not name the resolver object. */
     for (const unsigned char *p = (const unsigned char *)loader; *p; p++)
-        if (*p <= 32 || *p == 127 || *p == ':')
+        if (tm_ascii_control(*p) || *p == ' ' || *p == ':')
             tm_die(
                 "native_unsupported",
                 "The native backend needs an installation path without spaces or colons; use --backend proot or another --root.");

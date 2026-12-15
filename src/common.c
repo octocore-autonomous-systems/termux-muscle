@@ -254,7 +254,9 @@ static size_t number_length(const char *s) {
     size_t n = 0;
     while (isdigit((unsigned char)s[n]))
         n++;
-    return n && n <= 4 && (s[0] != '0' || n == 1) ? n : 0;
+    /* Alpine's branch and release numbers have at most this many digits. */
+    enum { ALPINE_NUMBER_MAX_DIGITS = 4 };
+    return n && n <= ALPINE_NUMBER_MAX_DIGITS && (s[0] != '0' || n == 1) ? n : 0;
 }
 /* Classify a musl loader pin by its exact official address. Whatever is not
  * one of the two shapes character for character is invalid: another host,
@@ -271,6 +273,7 @@ enum tm_musl_source tm_musl_source(const char *url, const char *version) {
         return TM_MUSL_SOURCE_INVALID;
     size_t length = major + 1 + minor;
     const char *path = series + length;
+    /* Scratch only: a longer name cannot match, and snprintf's count says so. */
     char package[192];
     int written = snprintf(package, sizeof package, "/main/aarch64/musl-%s.apk", version);
     if (written > 0 && (size_t)written < sizeof package && !strcmp(path, package))
@@ -331,7 +334,7 @@ json_object *tm_json_parse(const char *text, size_t size) {
                 i++;
         }
     }
-    json_tokener *tok = json_tokener_new_ex(32);
+    json_tokener *tok = json_tokener_new_ex(TM_JSON_MAX_DEPTH);
     if (!tok)
         tm_die("memory", "Cannot allocate a metadata parser.");
     json_tokener_set_flags(tok, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);

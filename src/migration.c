@@ -13,7 +13,12 @@
 /* Only fixed check IDs, codes and advice leave this module. Configuration is
  * private input, not report material. Nothing read here is ever executed. */
 #define MIGRATION_LIMIT (1024U * 1024U)
-#define MIGRATION_DEPTH 32U
+/* Field traversal in parsed metadata goes as deep as the parser admits. */
+#define MIGRATION_DEPTH ((unsigned)TM_JSON_MAX_DEPTH)
+/* The current directory and its ancestors searched for project settings. */
+#define MIGRATION_ANCESTORS 32
+/* The longest PATH inspected: 64 KiB. */
+#define MIGRATION_PATH_MAX (64U * 1024U)
 #define MIGRATION_ENTRIES 128U
 
 typedef enum { READ_OK, READ_ABSENT, READ_UNREADABLE } read_state;
@@ -121,7 +126,7 @@ static json_object *read_json(const char *path, findings *found) {
         found->unreadable |= state == READ_UNREADABLE;
         return NULL;
     }
-    struct json_tokener *tokener = json_tokener_new_ex(32);
+    struct json_tokener *tokener = json_tokener_new_ex(TM_JSON_MAX_DEPTH);
     if (!tokener)
         tm_die("allocation_failed", "Cannot inspect migration metadata.");
     json_tokener_set_flags(tokener, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
@@ -175,7 +180,7 @@ static void settings_checks(json_object *checks, const char *config, const char 
     if (!directory)
         found.unreadable = true;
     unsigned depth = 0;
-    while (directory && depth++ < MIGRATION_DEPTH) {
+    while (directory && depth++ < MIGRATION_ANCESTORS) {
         const char *names[] = {".claude/settings.json", ".claude/settings.local.json"};
         for (size_t i = 0; i < 2; i++) {
             char *path = tm_path(directory, names[i]);
@@ -192,7 +197,7 @@ static void settings_checks(json_object *checks, const char *config, const char 
         else
             *slash = 0;
     }
-    found.limited = directory && strcmp(directory, "/") && depth > MIGRATION_DEPTH;
+    found.limited = directory && strcmp(directory, "/") && depth > MIGRATION_ANCESTORS;
     free(directory);
     add_check(
         checks, "settings_loader_overrides",
@@ -206,11 +211,13 @@ static void settings_checks(json_object *checks, const char *config, const char 
         found.limited      ? "settings_scan_limit"
         : found.unreadable ? "settings_unreadable"
                            : "selected_settings_inspected",
-        "Only the selected config directory and up to 32 current-directory ancestors are inspected. Linked, invalid, oversized or inaccessible settings require manual review; managed policies and explicit CLI settings are outside this scan.");
+        "Only the selected config directory and up to " TM_STRINGIFY(
+            MIGRATION_ANCESTORS) " current-directory ancestors are inspected. Linked, invalid, oversized or inaccessible settings require manual review; managed policies and explicit CLI settings are outside this scan.");
 }
 
 static bool home_path(const char *value) {
-    return value && (!strcmp(value, "/home") || !strncmp(value, "/home/", 6));
+    static const char home[] = "/home", inside[] = "/home/";
+    return value && (!strcmp(value, home) || !strncmp(value, inside, sizeof inside - 1));
 }
 
 /* Known path fields only: never search arbitrary prose or session transcripts. */
@@ -271,12 +278,13 @@ static void git_pointer(const char *path, bool dotgit, findings *found) {
     }
     char *value = text;
     if (dotgit) {
-        if (strncmp(value, "gitdir: ", 8)) {
+        static const char gitdir[] = "gitdir: ";
+        if (strncmp(value, gitdir, sizeof gitdir - 1)) {
             found->unreadable = true;
             free(text);
             return;
         }
-        value += 8;
+        value += sizeof gitdir - 1;
     }
     while (size && (text[size - 1] == '\n' || text[size - 1] == '\r'))
         text[--size] = 0;
@@ -291,7 +299,7 @@ static void git_checks(json_object *checks, const char *cwd) {
     if (!directory)
         found.unreadable = true;
     unsigned depth = 0;
-    while (directory && depth++ < MIGRATION_DEPTH) {
+    while (directory && depth++ < MIGRATION_ANCESTORS) {
         char *git = tm_path(directory, ".git");
         struct stat info;
         if (!lstat(git, &info)) {
@@ -350,7 +358,7 @@ static void git_checks(json_object *checks, const char *cwd) {
         else
             break;
     }
-    found.limited |= directory && strcmp(directory, "/") && depth > MIGRATION_DEPTH;
+    found.limited |= directory && strcmp(directory, "/") && depth > MIGRATION_ANCESTORS;
     free(directory);
     add_check(
         checks, "git_worktree_paths",
@@ -369,7 +377,7 @@ static void path_check(json_object *checks, const char *root) {
     bool ready = !stat(expected, &managed) && S_ISREG(managed.st_mode) && !access(expected, X_OK);
     free(expected);
     const char *code = "no_executable_claude_on_path", *status = "WARN";
-    if (!path || strlen(path) > 65536)
+    if (!path || strlen(path) > MIGRATION_PATH_MAX)
         code = "path_unavailable_or_oversized";
     else {
         char *copy = tm_strdup(path), *cursor = copy, *part;

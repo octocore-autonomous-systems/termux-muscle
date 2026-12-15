@@ -646,7 +646,17 @@ pass 'patchelf statuses 64 through 69 retain stderr and the native_failed messag
 mkdir -- "$valid/spaced native"
 must_fail native_unsupported with_patchelf "$TM_CORE" acquire-extract "$valid/native-plan.json" "$valid/npm.tgz" "$valid/musl.apk" "$valid/spaced native"
 [[ ! -e "$valid/spaced native/payload.json" ]]
-pass 'native preparation needs patchelf, checks the result itself and refuses a path its loader could not name'
+# The loader also refuses colons and ASCII controls (below 0x20 and DEL 0x7f);
+# UTF-8 bytes from 0x80 are ordinary path text.
+for name in 'colon:native' $'tab\tnative' $'unit\x1fnative' $'delete\x7fnative'; do
+    mkdir -- "$valid/$name"
+    must_fail native_unsupported with_patchelf "$TM_CORE" acquire-extract "$valid/native-plan.json" "$valid/npm.tgz" "$valid/musl.apk" "$valid/$name"
+    [[ ! -e "$valid/$name/payload.json" ]]
+done
+mkdir -- "$valid/~native-é"
+with_patchelf "$TM_CORE" acquire-extract "$valid/native-plan.json" "$valid/npm.tgz" "$valid/musl.apk" "$valid/~native-é" > /dev/null
+[[ $("$TM_CORE" json-get "$valid/~native-é/payload.json" native.interpreter) == "$valid/~native-é/lib/ld-musl-aarch64.so.1" ]]
+pass 'native preparation needs patchelf, checks the result itself, refuses spaces, colons and ASCII controls in its path and accepts UTF-8'
 
 # One program header ceiling for both ELF readers. The counts are written out
 # here so that a change to TM_ELF_MAX_PROGRAM_HEADERS fails this test.
