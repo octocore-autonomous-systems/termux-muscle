@@ -6,7 +6,10 @@
 - Name the test fixtures' layouts and budgets, and give each shell mock named statuses that separate requests that must never happen from simulated failures. The mocks are tested directly.
 - Keep the Claude Code pin at 2.1.347. The musl pin, outputs, formats and runtime behavior are unchanged.
 
-Fresh device and authenticated tool acceptance for this release is pending.
+On 2026-12-15, all 15 test programs passed on clean commit `6025038`.
+Isolated lifecycle checks, the native authenticated Opus 5.5 Bash fixture
+and PRoot startup passed on the Galaxy S26 Ultra. See the
+[device report](compatibility/galaxy-s26-ultra-0.24.2-20261215.md) for scope and skips.
 
 ## 0.24.1
 
