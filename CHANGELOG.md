@@ -1,5 +1,14 @@
 # Changes
 
+## 0.25.0
+
+- Reword the `versions` listings. Both views open with a line about the active release, such as `Active: 2.1.347, verified by Anthropic's signature.`; `versions --available` starts with `Up to date.` or `Update available: X.Y.Z.` A release kept for rollback reads `kept for rollback` instead of `installed`, and the pin reads `pinned · tested on the project's phone`. The notes name only Anthropic's `latest` and `stable` channels, and the eight-line footer is two lines; its explanation moved to `versions --help`. Both `--json` outputs are unchanged.
+- Check every day that the downloads the latest release pins (the Claude Code package and the musl archive) are still served with their recorded digests. A failure emails the maintainer and opens one issue until a later run passes. The check runs on GitHub and changes nothing on devices.
+- Correct stale and wrong documentation: the loader description, the man page's `install --link`, version selection in the architecture notes, the dependency list, the troubleshooting and testing pages, and the musl build date in the 0.23.0 notes (2026-10-21).
+- Keep the Claude Code pin at 2.1.347. The musl pin, installation formats and runtime behavior are unchanged.
+
+Fresh device and authenticated tool acceptance for this release is pending.
+
 ## 0.24.3
 
 - Fix `termux-muscle self-update` to 0.24.2, which failed in its local test stage. A transcript test wrote a file larger than the 64 MiB limit self-update applies while testing; it now counts that output through a pipe.
