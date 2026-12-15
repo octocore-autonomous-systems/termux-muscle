@@ -3,6 +3,7 @@
 #define _GNU_SOURCE 1
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +12,25 @@
 #include <unistd.h>
 
 extern char **environ;
+
+/* The fixture's own exit statuses. Only tests/test_runtime.sh reads them, and
+ * it writes the numbers out itself. 71 follows sysexits' EX_OSERR for an exec
+ * that failed; the rest are distinct so a failure names its step. */
+enum failure {
+    BAD_USAGE = 64,
+    EXEC_FAILED = 71,
+    SELF_PATH_UNREADABLE = 72,
+    SELF_PATH_MISMATCH = 73,
+    READY_FILE_FAILED = 74,
+    FORK_FAILED = 75,
+    SETSID_FAILED = 76,
+    RECORD_FILE_FAILED = 77,
+};
+
+/* Every mode is named by the first argument and takes its operands after it.
+ * Each mode below numbers its own operands from FIRST_OPERAND; the layouts
+ * differ, so they share no index names. */
+enum position { MODE = 1, FIRST_OPERAND };
 
 static void hex(const char *label, const char *value) {
     printf("%s:", label);
@@ -22,7 +42,22 @@ static void hex(const char *label, const char *value) {
 static void execute(char **command) {
     execve(command[0], command, environ);
     perror("fixture exec");
-    exit(71);
+    exit(EXEC_FAILED);
+}
+
+/* The executable's own path, as the native backend reads it in src/native.c,
+ * with a path's capacity. False if it cannot be read. */
+static int read_self(char self[static PATH_MAX]) {
+    ssize_t size = readlink("/proc/self/exe", self, PATH_MAX - 1);
+    if (size < 0)
+        return 0;
+    self[size] = '\0';
+    return 1;
+}
+
+static int unsupported(void) {
+    fputs("fixture: unsupported invocation\n", stderr);
+    return BAD_USAGE;
 }
 
 /* Print the arguments from index first on, the environment a launch controls
@@ -60,87 +95,122 @@ static int report(int argc, char **argv, int first) {
 int main(int argc, char **argv) {
     const char *name = strrchr(argv[0], '/');
     name = name ? name + 1 : argv[0];
+    /* PRoot's own arguments start where a mode would. */
     if (strcmp(name, "proot") == 0)
-        return report(argc, argv, 1);
+        return report(argc, argv, MODE);
+    const char *mode = argc > MODE ? argv[MODE] : "";
     /* A native release is started directly, so the fixture reports as itself. */
-    if (argc >= 2 && strcmp(argv[1], "--report") == 0) {
+    if (strcmp(mode, "--report") == 0) {
         hex("self", argv[0]);
-        return report(argc, argv, 2);
+        return report(argc, argv, FIRST_OPERAND);
     }
-    if (argc >= 2 && strcmp(argv[1], "--shell") == 0) {
+    if (strcmp(mode, "--shell") == 0) {
         char *command[] = {"/bin/sh", "-c", "test -n \"$BASH_VERSION\" && printf shell-ok", NULL};
         execute(command);
     }
-    if (argc >= 3 && strcmp(argv[1], "--portable") == 0) {
-        execute(argv + 2);
+    if (strcmp(mode, "--portable") == 0) {
+        /* The operands are a whole command line, run as it is. */
+        enum { COMMAND = FIRST_OPERAND, MINIMUM_COUNT };
+        if (argc < MINIMUM_COUNT)
+            return unsupported();
+        execute(argv + COMMAND);
     }
-    if (argc == 5 && strcmp(argv[1], "--nested") == 0) {
-        char self[4096];
-        ssize_t size = readlink("/proc/self/exe", self, sizeof(self) - 1);
-        if (size < 0)
-            return 72;
-        self[size] = '\0';
-        char *command[] = {argv[2],  "run", argv[3],       argv[4], "current",
-                           "normal", "--",  "--self-path", self,    NULL};
+    if (strcmp(mode, "--nested") == 0) {
+        enum { CORE = FIRST_OPERAND, ROOT, PREFIX, ARGUMENT_COUNT };
+        if (argc != ARGUMENT_COUNT)
+            return unsupported();
+        char self[PATH_MAX];
+        if (!read_self(self))
+            return SELF_PATH_UNREADABLE;
+        char *command[] = {argv[CORE], "run", argv[ROOT],    argv[PREFIX], "current",
+                           "normal",   "--",  "--self-path", self,         NULL};
         execute(command);
     }
-    if (argc == 6 && strcmp(argv[1], "--nested-exact") == 0) {
-        char *command[] = {argv[2], "run", argv[3],       argv[4], argv[5],
-                           "probe", "--",  "--native-ok", NULL};
+    if (strcmp(mode, "--nested-exact") == 0) {
+        enum { CORE = FIRST_OPERAND, ROOT, PREFIX, RELEASE, ARGUMENT_COUNT };
+        if (argc != ARGUMENT_COUNT)
+            return unsupported();
+        char *command[] = {argv[CORE], "run", argv[ROOT],    argv[PREFIX], argv[RELEASE],
+                           "probe",    "--",  "--native-ok", NULL};
         execute(command);
     }
-    if (argc == 5 && strcmp(argv[1], "--nested-shell-probe") == 0) {
-        char *command[] = {argv[2], "shell-probe", argv[3], argv[4], "current", NULL};
+    if (strcmp(mode, "--nested-shell-probe") == 0) {
+        enum { CORE = FIRST_OPERAND, ROOT, PREFIX, ARGUMENT_COUNT };
+        if (argc != ARGUMENT_COUNT)
+            return unsupported();
+        char *command[] = {argv[CORE], "shell-probe", argv[ROOT], argv[PREFIX], "current", NULL};
         execute(command);
     }
-    if (argc == 2 && strcmp(argv[1], "--native-ok") == 0) {
+    if (strcmp(mode, "--native-ok") == 0) {
+        if (argc != FIRST_OPERAND)
+            return unsupported();
         puts("native-ok");
         return 0;
     }
-    if (argc >= 4 && strcmp(argv[1], "--exec-argv0") == 0) {
-        execve(argv[2], argv + 3, environ);
+    if (strcmp(mode, "--exec-argv0") == 0) {
+        /* The program's argument vector starts with the argv[0] to give it. */
+        enum { PROGRAM = FIRST_OPERAND, PROGRAM_ARGV, MINIMUM_COUNT };
+        if (argc < MINIMUM_COUNT)
+            return unsupported();
+        execve(argv[PROGRAM], argv + PROGRAM_ARGV, environ);
         perror("fixture custom argv0 exec");
-        return 71;
+        return EXEC_FAILED;
     }
-    if (argc == 3 && strcmp(argv[1], "--self-path") == 0) {
-        char value[4096];
-        ssize_t size = readlink("/proc/self/exe", value, sizeof(value) - 1);
-        if (size < 0)
-            return 72;
-        value[size] = '\0';
-        if (strcmp(value, argv[2]) != 0)
-            return 73;
+    if (strcmp(mode, "--self-path") == 0) {
+        enum { EXPECTED_PATH = FIRST_OPERAND, ARGUMENT_COUNT };
+        if (argc != ARGUMENT_COUNT)
+            return unsupported();
+        char self[PATH_MAX];
+        if (!read_self(self))
+            return SELF_PATH_UNREADABLE;
+        if (strcmp(self, argv[EXPECTED_PATH]) != 0)
+            return SELF_PATH_MISMATCH;
         puts("native-identity-ok");
         return 0;
     }
-    if (argc == 3 && strcmp(argv[1], "--hold") == 0) {
-        FILE *ready = fopen(argv[2], "w");
+    if (strcmp(mode, "--hold") == 0) {
+        enum { READY_FILE = FIRST_OPERAND, ARGUMENT_COUNT };
+        if (argc != ARGUMENT_COUNT)
+            return unsupported();
+        FILE *ready = fopen(argv[READY_FILE], "w");
         if (!ready)
-            return 74;
+            return READY_FILE_FAILED;
         fprintf(ready, "%ld\n", (long)getpid());
         fclose(ready);
         for (;;)
             pause();
     }
-    if (argc == 8 && strcmp(argv[1], "--supervise") == 0) {
+    if (strcmp(mode, "--supervise") == 0) {
+        /* The child holds RELEASE through CORE and writes READY_FILE; this
+         * process records the child's process group in RECORD_FILE. */
+        enum {
+            CORE = FIRST_OPERAND,
+            ROOT,
+            PREFIX,
+            RELEASE,
+            READY_FILE,
+            RECORD_FILE,
+            ARGUMENT_COUNT
+        };
+        if (argc != ARGUMENT_COUNT)
+            return unsupported();
         pid_t child = fork();
         if (child < 0)
-            return 75;
+            return FORK_FAILED;
         if (child == 0) {
             if (setsid() < 0)
-                _exit(76);
-            char *command[] = {argv[2],  "run", argv[3],  argv[4], argv[5],
-                               "normal", "--",  "--hold", argv[6], NULL};
+                _exit(SETSID_FAILED);
+            char *command[] = {argv[CORE], "run", argv[ROOT], argv[PREFIX],     argv[RELEASE],
+                               "normal",   "--",  "--hold",   argv[READY_FILE], NULL};
             execute(command);
         }
-        FILE *record = fopen(argv[7], "w");
+        FILE *record = fopen(argv[RECORD_FILE], "w");
         if (!record)
-            return 77;
+            return RECORD_FILE_FAILED;
         fprintf(record, "%ld\n", (long)child);
         fclose(record);
         for (;;)
             pause();
     }
-    fputs("fixture: unsupported invocation\n", stderr);
-    return 64;
+    return unsupported();
 }
