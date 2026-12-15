@@ -74,6 +74,102 @@ static void interruption(const char *self, const char *path, int signum) {
     assert(gone);
     unlink(path);
 }
+/* Model evidence naming COUNT distinct model IDs, the requested one first. */
+static json_object *model_set_result(unsigned count) {
+    char *events = tm_alloc(64U * count + 256);
+    strcpy(events, "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
+                   "\"modelUsage\":{\"claude-fable-5-1\":{}");
+    for (unsigned i = 1; i < count; i++)
+        sprintf(events + strlen(events), ",\"claude-fixture-%u\":{}", i);
+    strcat(events, "}}\n");
+    probe_result probe = {.text = events, .size = strlen(events)};
+    json_object *result = model_result("claude-fable-5-1", &probe);
+    free(events);
+    return result;
+}
+/* runtime_probe with COUNT client arguments, in a child because the first
+ * rejected count ends the process. The fixture's "run argument-count" mode
+ * prints the argument count it was started with and its last argument. */
+static int probe_arguments(const char *self, unsigned count, char *output, size_t size) {
+    int pipes[2];
+    assert(!pipe(pipes));
+    fflush(NULL);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        close(pipes[0]);
+        char **args = tm_alloc((count + 1) * sizeof *args);
+        for (unsigned i = 0; i < count; i++) {
+            char word[32];
+            snprintf(word, sizeof word, "argument-%u", i + 1);
+            args[i] = tm_strdup(word);
+        }
+        int null = open("/dev/null", O_WRONLY);
+        assert(null >= 0 && dup2(null, STDERR_FILENO) >= 0);
+        probe_result result =
+            runtime_probe(self, "argument-count", "prefix", "id", NULL, args, 2000);
+        assert(probe_ok(&result));
+        tm_write_all(pipes[1], result.text, result.size);
+        _exit(0);
+    }
+    close(pipes[1]);
+    ssize_t n = read(pipes[0], output, size - 1);
+    output[n > 0 ? n : 0] = 0;
+    close(pipes[0]);
+    int status;
+    assert(waitpid(child, &status, 0) == child);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+static void status_and_budget_tests(const char *self) {
+    /* Statuses are written out here, independently of report.c's names. */
+    assert(probe_code(W_EXITCODE(125, 0)) == 125);
+    char *missing[] = {"/nonexistent/termux-muscle-probe", NULL};
+    probe_result result = capture(missing, NULL, 1000, 4096, NULL, NULL);
+    assert(result.code == 127 && !probe_ok(&result) &&
+           !strcmp(probe_detail(&result), "probe_failed"));
+    free(result.text);
+    char *args[] = {(char *)self, "child-ok", NULL};
+    result = capture(args, "/nonexistent/termux-muscle-cwd", 1000, 4096, NULL, NULL);
+    assert(result.code == 125 && !result.size);
+    free(result.text);
+    args[1] = "child-signal";
+    result = capture(args, NULL, 1000, 4096, NULL, NULL);
+    assert(result.code == 128 + SIGUSR1 && !result.timeout);
+    free(result.text);
+    /* Output exactly at the cap is kept; one byte more is an overflow. */
+    char *bytes[] = {(char *)self, "child-bytes", "100", NULL};
+    result = capture(bytes, NULL, 1000, 100, NULL, NULL);
+    assert(probe_ok(&result) && result.size == 100);
+    free(result.text);
+    bytes[2] = "101";
+    result = capture(bytes, NULL, 1000, 100, NULL, NULL);
+    assert(result.overflow && result.size <= 100);
+    assert(!strcmp(probe_detail(&result), "probe_output_limit"));
+    free(result.text);
+    /* A model ID has at most 100 characters, the "claude-" prefix included. */
+    char model[102] = "claude-";
+    memset(model + 7, 'a', 93);
+    model[100] = 0;
+    assert(model_id(model));
+    model[100] = 'a';
+    model[101] = 0;
+    assert(!model_id(model));
+    /* A set holding 33 IDs is still evidence of a fallback; a 34th is invalid. */
+    json_object *value = model_set_result(33);
+    assert(!strcmp(string_value(value, "detail_code"), "model_fallback_observed"));
+    assert(json_object_array_length(tm_json_field(value, "observed", json_type_array)) == 33);
+    json_object_put(value);
+    value = model_set_result(34);
+    assert(!strcmp(string_value(value, "detail_code"), "model_evidence_invalid"));
+    json_object_put(value);
+    /* 64 slots: the seven-argument prefix, 56 client arguments and NULL. */
+    char output[256];
+    assert(probe_arguments(self, 56, output, sizeof output) == 0);
+    assert(!strcmp(output, "63 argument-56\n"));
+    assert(probe_arguments(self, 57, output, sizeof output) == 1 && !*output);
+    puts("PASS diagnostics statuses 125, 127 and 128+N, exact output cap, model ID and set limits, "
+         "and the 56-argument probe boundary");
+}
 static void tests(const char *self, const char *pid_path) {
     evidence(ASSISTANT RESULT, 0, "PASS", "exact_model_verified");
     evidence("{\"type\":\"system\",\"model\":\"claude-fable-5-1\"}\n" RESULT, 0, "SKIP",
@@ -142,6 +238,7 @@ static void tests(const char *self, const char *pid_path) {
     /* This proves direct-child PDEATHSIG only; detached descendant cleanup
      * after SIGKILL is deliberately outside the evidence claim. */
     interruption(self, pid_path, SIGKILL);
+    status_and_budget_tests(self);
     puts(
         "PASS diagnostics parser redaction, model evidence, bounds, deadlines, signal cleanup and direct-child parent-death signal");
 }
@@ -188,6 +285,18 @@ int main(int argc, char **argv) {
         assert(!strstr(text, argv[5]));
         tm_json_print(result);
         json_object_put(result);
+        return 0;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "run") && !strcmp(argv[2], "argument-count")) {
+        printf("%d %s\n", argc, argv[argc - 1]);
+        return 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "metadata")) {
+        metadata_context context = {.root = argv[2]};
+        probe_result result = capture(NULL, NULL, 30000, 4096, metadata_probe, &context);
+        assert(result.code == atoi(argv[3]));
+        assert(!strstr(result.text, "PRIVATE_SECRET"));
+        free(result.text);
         return 0;
     }
     if (argc >= 8 && !strcmp(argv[1], "run")) {
@@ -314,6 +423,20 @@ int main(int argc, char **argv) {
             save_pid(argv[2], getpid());
         for (;;)
             pause();
+    }
+    if (!strcmp(argv[1], "child-signal")) {
+        /* The test's own parent may block or ignore SIGUSR1. */
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGUSR1);
+        assert(signal(SIGUSR1, SIG_DFL) != SIG_ERR && !sigprocmask(SIG_UNBLOCK, &set, NULL));
+        raise(SIGUSR1);
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "child-bytes")) {
+        for (long i = strtol(argv[2], NULL, 10); i > 0; i--)
+            putchar('x');
+        return 0;
     }
     if (!strcmp(argv[1], "child-flood")) {
         char bytes[4096];

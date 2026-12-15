@@ -27,6 +27,69 @@ typedef struct {
     int code;
     bool timeout, overflow;
 } probe_result;
+
+/* Exit statuses a probe child reports about itself. capture() decodes every
+ * wait status into probe_result.code; a probed program's own status passes
+ * through unchanged and can coincide with any of these. Every non-zero code
+ * fails the probe in the same way, so the names explain causes to readers. */
+enum probe_status {
+    /* metadata_probe: the store names no current release. */
+    PROBE_NO_CURRENT_RELEASE = 10,
+    /* metadata_probe: the current receipt's version or musl version is unusable. */
+    PROBE_INVALID_RECEIPT = 11,
+    /* The child could not prepare its signals, process group, standard streams,
+     * working directory or environment, so nothing ran. capture() reports the
+     * same when it can no longer wait for the probe. The gpgv and patchelf
+     * launchers use TM_CHILD_SETUP_FAILED (126) for that stage; diagnostics
+     * have always used 125. */
+    PROBE_SETUP_FAILED = 125,
+    /* execv failed, as for the launchers. */
+    PROBE_EXEC_FAILED = TM_CHILD_EXEC_FAILED,
+    /* A probe killed by signal N reports PROBE_SIGNAL_BASE + N, as a shell
+     * does, and capture() exits the same way when a signal interrupts it. */
+    PROBE_SIGNAL_BASE = 128,
+};
+
+/* Probe budgets: how long a probe may run before it fails as probe_timeout,
+ * and how many bytes it may write before it fails as probe_output_limit. */
+enum probe_deadline_ms {
+    DNS_PROBE_MS = 2000,
+    PROPERTY_PROBE_MS = 1500, /* one getprop or dpkg-query */
+    LINKS_PROBE_MS = 5000,
+    CLEANUP_PROBE_MS = 5000,
+    METADATA_PROBE_MS = 30000,
+    STARTUP_PROBE_MS = 30000, /* each of --version, --help and --init-only */
+    SHELL_PROBE_MS = 30000,
+    MODEL_PROBE_MS = 90000, /* one authenticated model request */
+};
+enum probe_output_bytes {
+    DETAIL_CODE_OUTPUT = 128, /* one detail code and a newline */
+    PROPERTY_OUTPUT = 512,
+    PACKAGE_VERSION_OUTPUT = 256,
+    METADATA_OUTPUT = 4096,
+    SHELL_PROBE_OUTPUT = 4096,
+    STARTUP_OUTPUT = 65536,
+};
+/* Links status and model transcripts can hold a full metadata document. */
+#define LARGE_PROBE_OUTPUT (2U * TM_METADATA_MAX)
+/* The longest capture() waits for output before checking exit and deadline. */
+#define PROBE_POLL_MS 25
+/* After SIGTERM, how long PRoot's kill-on-exit handler may clean up tracees
+ * before the process group is killed: 100 ms. */
+#define PROBE_GRACE_NS 100000000L
+
+/* Longest values the report keeps; anything longer is reported as unknown. */
+enum field_limit {
+    PROPERTY_TEXT_MAX = 128, /* a device property or package version */
+    KERNEL_RELEASE_MAX = 255,
+    SHORT_VERSION_MAX = 64, /* Termux and musl versions */
+    MODEL_ID_MAX = 100,
+    INTERFACE_NAME_MAX = 64,  /* an IPv6 nameserver's zone */
+    ANDROID_API_LIMIT = 1000, /* API levels are positive and below this */
+    /* model_result fails as invalid once a set already holds more than this
+     * many distinct model IDs when another arrives. */
+    OBSERVED_MODELS_MAX = 32,
+};
 typedef void (*probe_callback)(void *);
 static volatile sig_atomic_t interrupted_probe;
 static void probe_signal(int signum) {
@@ -38,15 +101,25 @@ static long long milliseconds(void) {
         tm_die("clock_failed", "Cannot bound diagnostic checks.");
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
+/* A wait status as probe_result.code: an exit status, PROBE_SIGNAL_BASE plus
+ * the signal number, or -1 for a process that is neither. */
+static int probe_code(int status) {
+    if (WIFEXITED(status))
+        return WEXITSTATUS(status);
+    if (WIFSIGNALED(status))
+        return PROBE_SIGNAL_BASE + WTERMSIG(status);
+    return -1;
+}
 static probe_result capture(char *const argv[], const char *cwd, unsigned timeout_ms,
                             size_t maximum, probe_callback callback, void *context) {
     probe_result result = {.text = tm_alloc(maximum + 1), .code = -1};
     const int signals[] = {SIGTERM, SIGINT, SIGHUP};
-    struct sigaction previous[3];
+    enum { SIGNAL_COUNT = sizeof signals / sizeof signals[0] };
+    struct sigaction previous[SIGNAL_COUNT];
     struct sigaction action = {.sa_handler = probe_signal};
     sigemptyset(&action.sa_mask);
     interrupted_probe = 0;
-    for (size_t i = 0; i < 3; i++)
+    for (size_t i = 0; i < SIGNAL_COUNT; i++)
         if (sigaction(signals[i], &action, &previous[i]))
             tm_die("probe_failed", "Cannot protect diagnostic cleanup.");
     int pipes[2];
@@ -58,27 +131,27 @@ static probe_result capture(char *const argv[], const char *cwd, unsigned timeou
         tm_die("probe_failed", "Cannot start a diagnostic check.");
     if (!pid) {
         action.sa_handler = SIG_DFL;
-        for (size_t i = 0; i < 3; i++)
+        for (size_t i = 0; i < SIGNAL_COUNT; i++)
             if (sigaction(signals[i], &action, NULL))
-                _exit(125);
+                _exit(PROBE_SETUP_FAILED);
         if (setpgid(0, 0))
-            _exit(125);
+            _exit(PROBE_SETUP_FAILED);
         /* Linux/Android sends TERM to this direct child if its supervisor is
          * killed. For PRoot this permits --kill-on-exit cleanup. No general
          * detached-descendant guarantee is claimed after supervisor SIGKILL. */
         if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() != parent)
-            _exit(125);
+            _exit(PROBE_SETUP_FAILED);
         close(pipes[0]);
         int nullfd = open("/dev/null", O_RDWR | O_CLOEXEC);
         if (nullfd < 0 || dup2(nullfd, STDIN_FILENO) < 0 || dup2(nullfd, STDERR_FILENO) < 0 ||
             dup2(pipes[1], STDOUT_FILENO) < 0)
-            _exit(125);
+            _exit(PROBE_SETUP_FAILED);
         if (nullfd > STDERR_FILENO)
             close(nullfd);
         if (pipes[1] > STDERR_FILENO)
             close(pipes[1]);
         if (cwd && chdir(cwd))
-            _exit(125);
+            _exit(PROBE_SETUP_FAILED);
         /* Avoid startup scripts and injected shell functions in optional model
          * probes; credentials remain under the official client's control. */
         unsetenv("BASH_ENV");
@@ -91,7 +164,7 @@ static probe_result capture(char *const argv[], const char *cwd, unsigned timeou
             _exit(0);
         }
         execv(argv[0], argv);
-        _exit(127);
+        _exit(PROBE_EXEC_FAILED);
     }
     close(pipes[1]);
     (void)setpgid(pid, pid);
@@ -137,7 +210,8 @@ static probe_result capture(char *const argv[], const char *cwd, unsigned timeou
                 finished = true;
             else if (got < 0 && errno != EINTR) {
                 finished = true;
-                status = 125 << 8;
+                /* An encoded wait status, decoded below like any other. */
+                status = W_EXITCODE(PROBE_SETUP_FAILED, 0);
             }
         }
         if (finished && eof)
@@ -150,13 +224,13 @@ static probe_result capture(char *const argv[], const char *cwd, unsigned timeou
             break;
         }
         struct pollfd pollfd = {.fd = pipes[0], .events = POLLIN};
-        (void)poll(&pollfd, 1, remaining > 25 ? 25 : (int)remaining);
+        (void)poll(&pollfd, 1, remaining > PROBE_POLL_MS ? PROBE_POLL_MS : (int)remaining);
     }
     /* Give PRoot's kill-on-exit handler a short opportunity to clean tracees
      * before the unconditional group kill. This grace period is also bounded. */
     if (interrupted_probe || result.timeout || result.overflow) {
         kill(-pid, SIGTERM);
-        struct timespec grace = {.tv_nsec = 100000000};
+        struct timespec grace = {.tv_nsec = PROBE_GRACE_NS};
         while (nanosleep(&grace, &grace) < 0 && errno == EINTR) {
         }
     }
@@ -170,14 +244,11 @@ static probe_result capture(char *const argv[], const char *cwd, unsigned timeou
     close(pipes[0]);
     result.text[result.size] = 0;
     int interrupted = interrupted_probe;
-    for (size_t i = 0; i < 3; i++)
+    for (size_t i = 0; i < SIGNAL_COUNT; i++)
         (void)sigaction(signals[i], &previous[i], NULL);
     if (interrupted)
-        _exit(128 + interrupted);
-    if (WIFEXITED(status))
-        result.code = WEXITSTATUS(status);
-    else if (WIFSIGNALED(status))
-        result.code = 128 + WTERMSIG(status);
+        _exit(PROBE_SIGNAL_BASE + interrupted);
+    result.code = probe_code(status);
     return result;
 }
 static bool probe_ok(probe_result *result) {
@@ -209,9 +280,11 @@ static bool safe_text(const char *s, size_t maximum) {
     return true;
 }
 static bool model_id(const char *s) {
-    if (!s || strncmp(s, "claude-", 7) || !s[7] || strlen(s) > 100)
+    static const char prefix[] = "claude-";
+    const size_t prefix_length = sizeof prefix - 1;
+    if (!s || strncmp(s, prefix, prefix_length) || !s[prefix_length] || strlen(s) > MODEL_ID_MAX)
         return false;
-    for (const char *p = s + 7; *p; p++)
+    for (const char *p = s + prefix_length; *p; p++)
         if (!(*p >= 'a' && *p <= 'z') && !isdigit((unsigned char)*p) && *p != '-')
             return false;
     /* User-facing aliases do not establish which model answered. */
@@ -255,7 +328,7 @@ static bool nameserver_address(char *address) {
     char *zone = strchr(address, '%');
     if (zone) {
         *zone++ = 0;
-        if (!*zone || strlen(zone) > 64)
+        if (!*zone || strlen(zone) > INTERFACE_NAME_MAX)
             return false;
         for (const unsigned char *p = (const unsigned char *)zone; *p; p++)
             if (!isalnum(*p) && !strchr("_.-", *p))
@@ -330,7 +403,8 @@ static void resolver_probe(void *prefix) {
     puts(resolver_configuration(prefix));
 }
 static bool dns_check(json_object *checks, const char *prefix) {
-    probe_result result = capture(NULL, NULL, 2000, 128, resolver_probe, (void *)prefix);
+    probe_result result =
+        capture(NULL, NULL, DNS_PROBE_MS, DETAIL_CODE_OUTPUT, resolver_probe, (void *)prefix);
     bool passed = probe_ok(&result) && !strcmp(trim(&result), "nameserver_configured");
     const char *detail = probe_detail(&result);
     if (probe_ok(&result)) {
@@ -354,15 +428,16 @@ static json_object *environment(const char *prefix) {
                                 "ro.product.cpu.abi"};
     for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
         char *args[] = {"/system/bin/getprop", (char *)properties[i], NULL};
-        probe_result value = capture(args, NULL, 1500, 512, NULL, NULL);
+        probe_result value = capture(args, NULL, PROPERTY_PROBE_MS, PROPERTY_OUTPUT, NULL, NULL);
         const char *s = trim(&value);
-        if (probe_ok(&value) && safe_text(s, 128)) {
+        if (probe_ok(&value) && safe_text(s, PROPERTY_TEXT_MAX)) {
             if (i == 3) {
                 char *end;
                 long number = strtol(s, &end, 10);
-                json_object_object_add(
-                    result, keys[i],
-                    !*end && number > 0 && number < 1000 ? json_object_new_int((int)number) : NULL);
+                json_object_object_add(result, keys[i],
+                                       !*end && number > 0 && number < ANDROID_API_LIMIT
+                                           ? json_object_new_int((int)number)
+                                           : NULL);
             } else
                 addstr(result, keys[i], s);
         } else
@@ -377,12 +452,14 @@ static json_object *environment(const char *prefix) {
         addstr(result, "device_name", NULL);
     struct utsname system;
     addstr(result, "kernel",
-           !uname(&system) && safe_text(system.release, 255) ? system.release : NULL);
+           !uname(&system) && safe_text(system.release, KERNEL_RELEASE_MAX) ? system.release
+                                                                            : NULL);
     long page = sysconf(_SC_PAGESIZE);
     json_object_object_add(result, "page_size", page > 0 ? json_object_new_int64(page) : NULL);
     const char *termux = getenv("TERMUX_VERSION"), *source = getenv("TERMUX_APK_RELEASE");
     addstr(result, "termux_version",
-           safe_text(termux, 64) && isdigit((unsigned char)termux[0]) ? termux : NULL);
+           safe_text(termux, SHORT_VERSION_MAX) && isdigit((unsigned char)termux[0]) ? termux
+                                                                                     : NULL);
     bool source_known = source && (!strcmp(source, "GITHUB") || !strcmp(source, "F_DROID") ||
                                    !strcmp(source, "GOOGLE_PLAY_STORE"));
     addstr(result, "termux_source", source_known ? source : NULL);
@@ -394,10 +471,13 @@ static json_object *environment(const char *prefix) {
     char *dpkg = tm_path(prefix, "bin/dpkg-query");
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
         char *args[] = {dpkg, "-W", "-f=${Version}", "--", (char *)names[i], NULL};
-        probe_result value = capture(args, NULL, 1500, 256, NULL, NULL);
+        probe_result value =
+            capture(args, NULL, PROPERTY_PROBE_MS, PACKAGE_VERSION_OUTPUT, NULL, NULL);
         const char *s = trim(&value);
         addstr(packages, names[i],
-               probe_ok(&value) && safe_text(s, 128) && isdigit((unsigned char)s[0]) ? s : NULL);
+               probe_ok(&value) && safe_text(s, PROPERTY_TEXT_MAX) && isdigit((unsigned char)s[0])
+                   ? s
+                   : NULL);
         free(value.text);
     }
     free(dpkg);
@@ -405,7 +485,7 @@ static json_object *environment(const char *prefix) {
     return result;
 }
 static void add_model(json_object *set, const char *id, bool *invalid) {
-    if (!model_id(id) || json_object_object_length(set) > 32) {
+    if (!model_id(id) || json_object_object_length(set) > OBSERVED_MODELS_MAX) {
         *invalid = true;
         return;
     }
@@ -530,7 +610,7 @@ static void command_links_probe(void *root) {
 }
 static void command_links_check(json_object *checks, const char *root) {
     probe_result result =
-        capture(NULL, NULL, 5000, 2U * TM_METADATA_MAX, command_links_probe, (void *)root);
+        capture(NULL, NULL, LINKS_PROBE_MS, LARGE_PROBE_OUTPUT, command_links_probe, (void *)root);
     json_object *value = probe_ok(&result) ? parse_optional(result.text, result.size) : NULL,
                 *entries = NULL;
     const char *status = "FAIL", *detail = "command_ownership_invalid";
@@ -567,7 +647,7 @@ static void metadata_probe(void *data) {
     json_object *state = tm_store_state(root);
     const char *id = tm_json_optional_string(state, "current");
     if (!id)
-        _exit(10);
+        _exit(PROBE_NO_CURRENT_RELEASE);
     int lease = tm_store_lease(root, id, false, false);
     char *release = tm_store_release(root, id);
     tm_store_verify(release);
@@ -575,8 +655,9 @@ static void metadata_probe(void *data) {
     json_object *receipt = tm_json_read(path);
     const char *version = tm_json_string(receipt, "version");
     const char *musl = tm_json_string(tm_json_field(receipt, "musl", json_type_object), "version");
-    if (!tm_version_valid(version) || !safe_text(musl, 64) || !isdigit((unsigned char)musl[0]))
-        _exit(11);
+    if (!tm_version_valid(version) || !safe_text(musl, SHORT_VERSION_MAX) ||
+        !isdigit((unsigned char)musl[0]))
+        _exit(PROBE_INVALID_RECEIPT);
     json_object *value = json_object_new_object();
     addstr(value, "id", id);
     addstr(value, "version", version);
@@ -600,25 +681,44 @@ static char *self_executable(void) {
     path[size] = 0;
     return tm_strdup(path);
 }
+/* Every probe of the installed runtime runs SELF run ROOT PREFIX ID probe --
+ * followed by the client's own arguments. */
+enum runtime_probe_argument {
+    PROBE_SELF,
+    PROBE_RUN,
+    PROBE_ROOT,
+    PROBE_PREFIX,
+    PROBE_RELEASE,
+    PROBE_MODE,
+    PROBE_SEPARATOR,
+    PROBE_CLIENT_ARGUMENTS /* index of the first client argument */
+};
+static size_t runtime_probe_prefix(char **argv, const char *self, const char *root,
+                                   const char *prefix, const char *id) {
+    argv[PROBE_SELF] = (char *)self;
+    argv[PROBE_RUN] = "run";
+    argv[PROBE_ROOT] = (char *)root;
+    argv[PROBE_PREFIX] = (char *)prefix;
+    argv[PROBE_RELEASE] = (char *)id;
+    argv[PROBE_MODE] = "probe";
+    argv[PROBE_SEPARATOR] = "--";
+    return PROBE_CLIENT_ARGUMENTS;
+}
+/* Slots for a model probe's command line, the prefix and the NULL included. */
+#define RUNTIME_PROBE_ARGUMENT_SLOTS 64
 static probe_result runtime_probe(const char *self, const char *root, const char *prefix,
                                   const char *id, const char *cwd, char *const args[],
                                   unsigned timeout) {
-    char *argv[64];
-    size_t n = 0;
-    argv[n++] = (char *)self;
-    argv[n++] = "run";
-    argv[n++] = (char *)root;
-    argv[n++] = (char *)prefix;
-    argv[n++] = (char *)id;
-    argv[n++] = "probe";
-    argv[n++] = "--";
+    char *argv[RUNTIME_PROBE_ARGUMENT_SLOTS];
+    const size_t arguments_max = sizeof argv / sizeof argv[0] - 1; /* leave room for NULL */
+    size_t n = runtime_probe_prefix(argv, self, root, prefix, id);
     for (size_t i = 0; args[i]; i++) {
-        if (n >= 63)
+        if (n >= arguments_max)
             tm_die("usage", "Too many diagnostic arguments.");
         argv[n++] = args[i];
     }
     argv[n] = NULL;
-    return capture(argv, cwd, timeout, 2U * TM_METADATA_MAX, NULL, NULL);
+    return capture(argv, cwd, timeout, LARGE_PROBE_OUTPUT, NULL, NULL);
 }
 /* Initialization never inherits account/provider settings, injected shell code,
  * user HOME, project discovery or loader workarounds. This is configuration
@@ -630,7 +730,7 @@ typedef struct {
 static void startup_environment(void *opaque) {
     startup_context *context = opaque;
     if (clearenv())
-        _exit(125);
+        _exit(PROBE_SETUP_FAILED);
     char *path = tm_path(context->prefix, "bin");
     const char *names[] = {"HOME",
                            "CLAUDE_CONFIG_DIR",
@@ -649,13 +749,13 @@ static void startup_environment(void *opaque) {
         "1",           "dumb",          "C",  context->config, context->home};
     for (size_t i = 0; i < sizeof names / sizeof *names; i++)
         if (setenv(names[i], values[i], 1))
-            _exit(125);
+            _exit(PROBE_SETUP_FAILED);
     if (context->resolver && setenv("TM_RESOLV_CONF", context->resolver, 1))
-        _exit(125);
+        _exit(PROBE_SETUP_FAILED);
     if (context->certificate && setenv("SSL_CERT_FILE", context->certificate, 1))
-        _exit(125);
+        _exit(PROBE_SETUP_FAILED);
     execv(context->argv[0], context->argv);
-    _exit(127);
+    _exit(PROBE_EXEC_FAILED);
 }
 static bool managed_policy_present(void) {
     /* Safe mode still honors managed hooks. Do not bypass enterprise policy or
@@ -690,37 +790,39 @@ static json_object *startup_acceptance(const char *self, const char *root, const
                                .resolver = getenv("TM_RESOLV_CONF"),
                                .certificate = getenv("SSL_CERT_FILE")};
     const char *ids[] = {"startup_version", "startup_help", "startup_init"};
+    static char *init_flags[] = {"--init-only",
+                                 "--safe-mode",
+                                 "--setting-sources",
+                                 "",
+                                 "--settings",
+                                 "{\"disableAllHooks\":true}",
+                                 "--strict-mcp-config",
+                                 "--mcp-config",
+                                 "{\"mcpServers\":{}}",
+                                 "--no-chrome",
+                                 "--disable-slash-commands",
+                                 "--tools",
+                                 ""};
+    enum { INIT_FLAG_COUNT = sizeof init_flags / sizeof init_flags[0] };
     bool passed = true;
-    for (size_t i = 0; i < 3; i++) {
+    for (size_t i = 0; i < sizeof ids / sizeof ids[0]; i++) {
         if (!passed) {
             check(checks, ids[i], "SKIP", "prerequisite_failed");
             continue;
         }
-        char *args[40] = {(char *)self, "run",   (char *)root, (char *)prefix,
-                          (char *)id,   "probe", "--"};
-        size_t n = 7;
+        /* The longest command line is --init-only's, plus the NULL. */
+        char *args[PROBE_CLIENT_ARGUMENTS + INIT_FLAG_COUNT + 1];
+        size_t n = runtime_probe_prefix(args, self, root, prefix, id);
         if (i < 2) {
             args[n++] = i == 0 ? "--version" : "--help";
         } else {
-            char *flags[] = {"--init-only",
-                             "--safe-mode",
-                             "--setting-sources",
-                             "",
-                             "--settings",
-                             "{\"disableAllHooks\":true}",
-                             "--strict-mcp-config",
-                             "--mcp-config",
-                             "{\"mcpServers\":{}}",
-                             "--no-chrome",
-                             "--disable-slash-commands",
-                             "--tools",
-                             ""};
-            for (size_t j = 0; j < sizeof flags / sizeof *flags; j++)
-                args[n++] = flags[j];
+            for (size_t j = 0; j < INIT_FLAG_COUNT; j++)
+                args[n++] = init_flags[j];
         }
         args[n] = NULL;
         context.argv = args;
-        probe_result probe = capture(NULL, work, 30000, 65536, startup_environment, &context);
+        probe_result probe =
+            capture(NULL, work, STARTUP_PROBE_MS, STARTUP_OUTPUT, startup_environment, &context);
         passed = probe_ok(&probe);
         const char *detail = passed ? "isolated_initialization_passed" : probe_detail(&probe);
         if (passed && i == 0) {
@@ -781,7 +883,8 @@ static json_object *collect_report(const char *root, const char *prefix, const c
     bool dns_ready = dns_check(checks, prefix);
     command_links_check(checks, root);
     metadata_context context = {.root = root};
-    probe_result metadata = capture(NULL, NULL, 30000, 4096, metadata_probe, &context);
+    probe_result metadata =
+        capture(NULL, NULL, METADATA_PROBE_MS, METADATA_OUTPUT, metadata_probe, &context);
     json_object *receipt =
         probe_ok(&metadata) ? parse_optional(metadata.text, metadata.size) : NULL;
     const char *id = string_value(receipt, "id"), *version = string_value(receipt, "version"),
@@ -808,7 +911,8 @@ static json_object *collect_report(const char *root, const char *prefix, const c
             local_ready = local_ready && !strcmp(string_value(startup, "status"), "PASS");
             json_object_put(startup);
             char *args[] = {self, "shell-probe", (char *)root, (char *)prefix, (char *)id, NULL};
-            probe_result probe = capture(args, temporary, 30000, 4096, NULL, NULL);
+            probe_result probe =
+                capture(args, temporary, SHELL_PROBE_MS, SHELL_PROBE_OUTPUT, NULL, NULL);
             bool passed = probe_ok(&probe) && !strcmp(trim(&probe), "namespace_shell:PASS");
             check(checks, "namespace_shell", passed ? "PASS" : "FAIL",
                   passed ? "local_probe_passed" : probe_detail(&probe));
@@ -862,14 +966,15 @@ static json_object *collect_report(const char *root, const char *prefix, const c
                         "--safe-mode",
                         "--no-chrome",
                         NULL};
-        probe_result probe = runtime_probe(self, root, prefix, id, temporary, args, 90000);
+        probe_result probe = runtime_probe(self, root, prefix, id, temporary, args, MODEL_PROBE_MS);
         json_object_array_add(model_results, model_result(models[i], &probe));
         free(probe.text);
     }
     if (temporary_ready) {
         char *rm = tm_path(prefix, "bin/rm");
         char *args[] = {rm, "-rf", "--", temporary, NULL};
-        probe_result cleanup = capture(args, NULL, 5000, 128, NULL, NULL);
+        probe_result cleanup =
+            capture(args, NULL, CLEANUP_PROBE_MS, DETAIL_CODE_OUTPUT, NULL, NULL);
         if (!probe_ok(&cleanup))
             check(checks, "probe_cleanup", "FAIL", "private_probe_cleanup_failed");
         free(cleanup.text);
@@ -959,13 +1064,16 @@ int tm_report_main(int argc, char **argv) {
     }
     if (argc == 4 && !strcmp(argv[0], "report") && !strcmp(argv[1], "--publish"))
         return publish_report(argv[2], argv[3]);
-    if (argc < 4)
+    /* report ROOT PREFIX SOURCE, then up to eight --model ID pairs. */
+    enum { FIRST_MODEL_OPTION = 4 };
+    if (argc < FIRST_MODEL_OPTION)
         tm_die("usage", "report ROOT PREFIX SOURCE [--model exact-model-id ...]");
     char *models[8];
+    const size_t models_max = sizeof models / sizeof models[0];
     size_t count = 0;
-    for (int i = 4; i < argc; i += 2) {
+    for (int i = FIRST_MODEL_OPTION; i < argc; i += 2) {
         if (!strcmp(argv[0], "doctor") || strcmp(argv[i], "--model") || i + 1 >= argc ||
-            count == 8 || !model_id(argv[i + 1]))
+            count == models_max || !model_id(argv[i + 1]))
             tm_die(
                 "invalid_model",
                 "Only test accepts up to eight explicit claude-* model IDs; model checks can use account credits.");
@@ -978,7 +1086,7 @@ int tm_report_main(int argc, char **argv) {
     tm_json_print(report);
     bool failed = false;
     const char *arrays[] = {"checks", "models"};
-    for (size_t i = 0; i < 2; i++) {
+    for (size_t i = 0; i < sizeof arrays / sizeof arrays[0]; i++) {
         json_object *values;
         json_object_object_get_ex(report, arrays[i], &values);
         for (size_t j = 0; j < json_object_array_length(values); j++) {
