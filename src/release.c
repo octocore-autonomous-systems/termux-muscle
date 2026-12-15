@@ -32,7 +32,7 @@ static const char *text_field(json_object *obj, const char *key) {
     if (!*s || strlen(s) > 4096)
         invalid("Required release text is empty or too long.");
     for (const unsigned char *p = (const unsigned char *)s; *p; p++)
-        if (*p < 32 || *p == 127)
+        if (tm_ascii_control(*p))
             invalid("Release text must not contain control characters.");
     return s;
 }
@@ -599,7 +599,7 @@ static void markdown(const char *s) {
     /* Escape syntax and HTML, but retain normal UTF-8 prose. No metadata is
      * executed, and fields cannot inject new rows or headings. */
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        if (*p < 32 || *p == 127)
+        if (tm_ascii_control(*p))
             fputc(' ', stdout);
         else if (*p == '&')
             fputs("&amp;", stdout);
@@ -617,7 +617,8 @@ static void markdown(const char *s) {
 static void source_link(const char *s) {
     fputs("[Anthropic model documentation](<", stdout);
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        if (*p <= 32 || *p == '<' || *p == '>' || *p == 127)
+        /* A space or control would end or break the link destination. */
+        if (tm_ascii_control(*p) || *p == ' ' || *p == '<' || *p == '>')
             printf("%%%02X", *p);
         else
             putchar(*p);

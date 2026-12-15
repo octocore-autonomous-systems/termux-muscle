@@ -19,7 +19,7 @@ static void bind_path_check(const char *path) {
     if (!path || path[0] != '/')
         tm_die("runtime_path_invalid", "Runtime paths must be absolute.");
     for (const unsigned char *p = (const unsigned char *)path; *p; ++p)
-        if (*p == ':' || *p < 32 || *p == 127)
+        if (*p == ':' || tm_ascii_control(*p))
             tm_die("runtime_path_invalid",
                    "Runtime paths cannot contain colon or control characters.");
 }
@@ -152,11 +152,13 @@ static long tracer_pid(void) {
     char line[512];
     long tracer = -1;
     while (fgets(line, sizeof(line), stream)) {
-        if (strncmp(line, "TracerPid:", 10) == 0) {
+        static const char field[] = "TracerPid:";
+        if (strncmp(line, field, sizeof field - 1) == 0) {
+            const char *value = line + sizeof field - 1;
             char *end = NULL;
             errno = 0;
-            tracer = strtol(line + 10, &end, 10);
-            if (errno || end == line + 10 || tracer < 0)
+            tracer = strtol(value, &end, 10);
+            if (errno || end == value || tracer < 0)
                 tracer = -1;
             break;
         }

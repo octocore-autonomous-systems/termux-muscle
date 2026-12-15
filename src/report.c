@@ -300,7 +300,7 @@ static char *trim(probe_result *result) {
 static json_object *parse_optional(const char *text, size_t size) {
     if (!size || size > 2U * TM_METADATA_MAX || memchr(text, 0, size))
         return NULL;
-    struct json_tokener *tokener = json_tokener_new_ex(32);
+    struct json_tokener *tokener = json_tokener_new_ex(TM_JSON_MAX_DEPTH);
     if (!tokener)
         return NULL;
     json_tokener_set_flags(tokener, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
@@ -347,7 +347,7 @@ static const char *resolver_configuration(const char *prefix) {
     /* Match runtime bind-path restrictions, but follow legitimate resolver
      * symlinks as the launcher does. Never expose the selected path or IPs. */
     for (const unsigned char *p = (const unsigned char *)resolved; *p; p++)
-        if (*p == ':' || *p < 32 || *p == 127) {
+        if (*p == ':' || tm_ascii_control(*p)) {
             free(resolved);
             return "resolver_path_invalid";
         }
@@ -1033,7 +1033,10 @@ static int publish_report(const char *temporary, const char *destination) {
         tm_die("report_publish_failed",
                "The report directory does not support durable publication.");
 #ifdef SYS_renameat2
-    if (syscall(SYS_renameat2, source.fd, source.leaf, target.fd, target.leaf, 1U))
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE (1U << 0) /* <linux/fs.h>: fail if the target exists. */
+#endif
+    if (syscall(SYS_renameat2, source.fd, source.leaf, target.fd, target.leaf, RENAME_NOREPLACE))
         tm_die("report_publish_failed",
                "Report output must be a new file on a filesystem supporting atomic publication.");
 #else

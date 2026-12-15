@@ -131,3 +131,54 @@ chmod 700 "$scratch/traverse-only"
 has settings_loader_override_found
 has selected_settings_inspected
 printf 'PASS migration: searchable non-listable ancestors remain inspectable without following links\n'
+
+# Project settings are read in the current directory and up to 31 of its
+# parents, 32 directories in all; beyond them the scan reports its limit.
+# Counts written out here, independently of src/migration.c.
+deep=$scratch/deep
+for i in $(seq 1 40); do deep=$deep/d$i; done
+mkdir -p "$deep" "$scratch/deep/d1/d2/d3/d4/d5/d6/d7/d8/d9/.claude"
+printf '%s\n' '{"env":{"LD_PRELOAD":"private-secret-marker"}}' > "$scratch/deep/d1/d2/d3/d4/d5/d6/d7/d8/d9/.claude/settings.json"
+project=$deep
+check
+has settings_loader_override_found
+has settings_scan_limit
+grep -Fq 'up to 32 current-directory ancestors are inspected' "$scratch/report" || { cat "$scratch/report"; exit 1; }
+mv "$scratch/deep/d1/d2/d3/d4/d5/d6/d7/d8/d9/.claude" "$scratch/deep/d1/d2/d3/d4/d5/d6/d7/d8/.claude"
+check
+absent settings_loader_override_found
+has settings_scan_limit
+rm -r "$scratch/deep/d1/d2/d3/d4/d5/d6/d7/d8/.claude"
+printf 'PASS migration: settings in the 32nd directory are read and the 33rd is beyond the scan\n'
+
+# Metadata may nest 32 levels, a member's scalar value counting as a level of
+# its own: 32 empty objects or 31 objects around a string parse, one more does
+# not. A /home path at the deepest level of plugin metadata is still found.
+project=$scratch/clean-project
+nest() { local n=$1 inner=$2 text=$2; for ((i = 1; i < n; i++)); do text="{\"x\":$text}"; done; printf '%s\n' "$text"; }
+nest 32 '{}' > "$config/settings.json"
+check
+has selected_settings_inspected
+nest 33 '{}' > "$config/settings.json"
+check
+has settings_unreadable
+printf '%s\n' '{}' > "$config/settings.json"
+mkdir -p "$config/plugins"
+nest 31 '{"installPath":"/home/private-marker/deepest"}' > "$config/plugins/installed_plugins.json"
+check
+has plugin_home_paths_require_review
+nest 32 '{"installPath":"/home/private-marker/deepest"}' > "$config/plugins/installed_plugins.json"
+check
+has plugin_metadata_unreadable
+absent plugin_home_paths_require_review
+rm -r "$config/plugins"
+printf 'PASS migration: 32 levels of settings and plugin metadata parse and 33 do not\n'
+
+# PATH is inspected up to 64 KiB (65536 bytes).
+long=$prefix/bin:/$(head -c $((65536 - ${#prefix} - 6)) /dev/zero | tr '\0' x)
+[[ ${#long} == 65536 ]]
+(cd "$project" && PATH="$long" "$core" migration "$root" "$prefix") > "$scratch/report"
+has managed_executable_selected
+(cd "$project" && PATH="${long}x" "$core" migration "$root" "$prefix") > "$scratch/report"
+has path_unavailable_or_oversized
+printf 'PASS migration: a 65536-byte PATH is inspected and a longer one is reported\n'

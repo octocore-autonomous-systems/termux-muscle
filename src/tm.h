@@ -12,6 +12,12 @@
 #define TM_VERSION "0.1.0"
 #endif
 #define TM_METADATA_MAX (1024U * 1024U)
+/* The deepest nesting any metadata parser accepts, in json-c's levels: each
+ * object or array is one, and so is a member's scalar value. */
+#define TM_JSON_MAX_DEPTH 32
+/* A macro's value as a string literal, for limits quoted in messages. */
+#define TM_STRINGIFY_VALUE(x) #x
+#define TM_STRINGIFY(x) TM_STRINGIFY_VALUE(x)
 /* Digests travel as text, two lowercase hex digits per byte. Storage adds the
  * terminating NUL. Use the character count to validate text and the byte
  * count to size a buffer. */
@@ -106,6 +112,12 @@ bool tm_backend_native(const char *backend);
 enum tm_musl_source tm_musl_source(const char *url, const char *version);
 json_object *tm_json_read(const char *path);
 json_object *tm_json_parse(const char *text, size_t size);
+/* An ASCII control character: C0 (below the space) or DEL. Bytes from 0x80
+ * belong to UTF-8 text and are not controls here; callers that also refuse
+ * the space say so. */
+static inline bool tm_ascii_control(unsigned char c) {
+    return c < 0x20 || c == 0x7f;
+}
 void tm_json_write(const char *path, json_object *obj);
 json_object *tm_json_field(json_object *obj, const char *key, enum json_type type);
 const char *tm_json_string(json_object *obj, const char *key);
