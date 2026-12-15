@@ -37,6 +37,7 @@ new_release() { "$core" with-lock "$root" existing -- bash "$repo/tests/test_sta
 
 "$core" with-lock "$root" create -- "$core" state "$root" show > "$scratch/initial.json"
 [[ $("$core" json-get "$scratch/initial.json" current) == null ]] || fail 'initial current'
+[[ $("$core" state "$root" versions) == 'No Claude Code release is active; run termux-muscle install.' ]] || fail 'versions view without a release'
 [[ $(stat -c %a "$root/installation.json") == 600 ]] || fail 'identity permissions'
 rejects lock_required "$core" state "$root" candidate 1.0.0
 pass 'private initialization and explicit mutation lock boundary'

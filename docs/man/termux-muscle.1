@@ -173,7 +173,10 @@ access.
 Offline repair requires the necessary verified cached archives.
 .TP
 .BR versions " [\-\-json]"
-Print the current, previous and retained Claude Code versions on this device,
+Print one line naming the active Claude Code release and what verified it,
+for example
+.RB \(lq "Active: 2.1.347, verified by Anthropic's signature." \(rq,
+then the current, previous and retained Claude Code versions on this device,
 the backend each runs on and what verified it before installation:
 Anthropic's signature, this project's device-tested pin, or nothing for a
 release installed with
@@ -186,6 +189,13 @@ local lifecycle metadata.
 .BR "versions \-\-available" " [\-\-all] [\-\-json]"
 List Claude Code releases published for the official ARM64 musl package,
 newest first, with their release dates.
+The first line names the active release and what verified it, and says
+.B "Up to date"
+when it is at least as new as Anthropic's
+.B latest
+channel, or
+.B "Update available"
+with the newer version.
 Anthropic publishes and signs every release listed, and
 .B update
 installs one only after that signature verifies and the release passes local
@@ -194,18 +204,21 @@ startup checks.
 shows
 .B active
 for the release in use and
-.B installed
-for one kept for rollback.
+.B "kept for rollback"
+for an earlier release still installed.
 .B NOTES
-names Anthropic's channels such as
-.BR latest " and " stable ,
-marks the
-.B pinned
-release (the one this Termux Muscle version was device-tested with, installed
-by
+names Anthropic's
+.BR latest " and " stable
+channels; other registry tags, such as
+.BR next ,
+appear only in
+.BR \-\-json .
+It marks the release this Termux Muscle version was device-tested with
+.RB ( "pinned \(pc tested on this phone" ,
+installed by
 .B "\-\-claude\-version pinned"
 and
-.BR \-\-offline )
+.BR \-\-offline ),
 and warns about a release that was installed without the signature check.
 The ten newest releases are shown, together with the pinned and installed
 ones;
@@ -370,8 +383,9 @@ The executable extracted from the official ARM64 musl npm package must have
 the SHA-256 that manifest lists for linux-arm64-musl.
 Such a release is labelled
 .B signed
-in its receipt and in
-.BR versions .
+in its receipt, and
+.B versions
+says it was verified by Anthropic's signature.
 The channel file itself only names a version; it admits nothing.
 .RE
 .TP

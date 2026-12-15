@@ -992,8 +992,8 @@ static int newest_first(const void *left, const void *right) {
     return compare_versions(((const struct available *)right)->version,
                             ((const struct available *)left)->version);
 }
-/* Registry text reaches the terminal, so only plain tag names are shown. */
-/* npm dist-tag names shown beside a version, such as latest or stable. */
+/* Registry text reaches the JSON listing, so only plain npm dist-tag names are
+ * kept there; the text view names just the latest and stable channels. */
 #define MAX_TAG_NAME 32
 /* The largest explicit --limit for the available listing. */
 #define MAX_LISTING_LIMIT 10000UL
@@ -1111,6 +1111,7 @@ static void list_available(const char *manifest_path, const char *metadata_path,
     } else
         history = NULL;
     const char *active = NULL;
+    char *active_policy = NULL;
     json_object *state = NULL, *owned = json_object_new_array();
     char *state_path = tm_path(root, "state.json");
     if (!access(state_path, F_OK)) {
@@ -1137,6 +1138,8 @@ static void list_available(const char *manifest_path, const char *metadata_path,
                 json_object *payload = tm_json_read(receipt);
                 const char *policy = tm_json_optional_string(payload, "compatibility_status");
                 entry->unchecked |= policy && !strcmp(policy, "unverified");
+                if (current && !strcmp(id, current) && policy && !active_policy)
+                    active_policy = tm_strdup(policy);
                 json_object_put(payload);
             }
             free(receipt);
@@ -1160,8 +1163,23 @@ static void list_available(const char *manifest_path, const char *metadata_path,
     size_t shown = 0;
     json_object *releases = json_object_new_array();
     if (!json) {
-        puts("Claude Code releases for Termux (linux-arm64-musl), newest first:\n");
-        printf("%-10s %-11s %-15s %s\n", "VERSION", "RELEASED", "ON THIS DEVICE", "NOTES");
+        /* The health line compares the active release with Anthropic's latest
+         * channel; a release ahead of the channel is up to date too. */
+        json_object *tag = NULL;
+        const char *latest = tags && json_object_object_get_ex(tags, "latest", &tag) &&
+                                     json_object_is_type(tag, json_type_string)
+                                 ? json_object_get_string(tag)
+                                 : NULL;
+        char status[64] = "";
+        if (active && latest && tm_version_valid(latest)) {
+            if (compare_versions(active, latest) >= 0)
+                snprintf(status, sizeof status, "Up to date");
+            else
+                snprintf(status, sizeof status, "Update available: %s", latest);
+        }
+        tm_print_active_summary(status[0] ? status : NULL, active, active_policy);
+        puts("\nClaude Code releases for Termux (linux-arm64-musl), newest first:\n");
+        printf("%-10s %-11s %-18s %s\n", "VERSION", "RELEASED", "ON THIS DEVICE", "NOTES");
     }
     for (size_t i = 0, rank = 0; i < count; i++) {
         struct available *entry = &list[i];
@@ -1193,13 +1211,15 @@ static void list_available(const char *manifest_path, const char *metadata_path,
         }
         char notes[512] = "", tested[160] = "";
         size_t used = 0;
-        /* Up to four tags, then the device-tested, unchecked, deprecated and
-         * unpublished notes. */
-        enum { TAG_NOTES_MAX = 4, OTHER_NOTES = 4 };
-        const char *parts[TAG_NOTES_MAX + OTHER_NOTES];
+        /* The two channels a user can select, then the device-tested, unchecked,
+         * deprecated and unpublished notes. Other tags, such as next, stay in
+         * the JSON listing only. */
+        static const char *const channels[] = {"latest", "stable"};
+        enum { CHANNEL_NOTES = sizeof channels / sizeof *channels, OTHER_NOTES = 4 };
+        const char *parts[CHANNEL_NOTES + OTHER_NOTES];
         size_t n = 0;
-        if (entry->pinned)
-            snprintf(tested, sizeof tested, "pinned: device-tested with this Termux Muscle");
+        if (entry->pinned) /* U+00B7 MIDDLE DOT, in UTF-8. */
+            snprintf(tested, sizeof tested, "pinned \xc2\xb7 tested on this phone");
         else if (entry->formerly) {
             json_object *range = NULL;
             const char *first = NULL, *last = NULL;
@@ -1217,8 +1237,13 @@ static void list_available(const char *manifest_path, const char *metadata_path,
             else
                 snprintf(tested, sizeof tested, "device-tested with an earlier Termux Muscle");
         }
-        for (size_t k = 0; k < json_object_array_length(entry->tags) && n < TAG_NOTES_MAX; k++)
-            parts[n++] = json_object_get_string(json_object_array_get_idx(entry->tags, k));
+        for (size_t c = 0; c < CHANNEL_NOTES; c++)
+            for (size_t k = 0; k < json_object_array_length(entry->tags); k++)
+                if (!strcmp(json_object_get_string(json_object_array_get_idx(entry->tags, k)),
+                            channels[c])) {
+                    parts[n++] = channels[c];
+                    break;
+                }
         if (tested[0])
             parts[n++] = tested;
         if (entry->unchecked)
@@ -1230,9 +1255,9 @@ static void list_available(const char *manifest_path, const char *metadata_path,
         for (size_t k = 0; k < n && used < sizeof notes; k++)
             used += (size_t)snprintf(notes + used, sizeof notes - used, "%s%s", k ? ", " : "",
                                      parts[k]);
-        const char *device = entry->active ? "active" : entry->retained ? "installed" : "";
+        const char *device = entry->active ? "active" : entry->retained ? "kept for rollback" : "";
         if (notes[0])
-            printf("%-10s %-11s %-15s %s\n", entry->version,
+            printf("%-10s %-11s %-18s %s\n", entry->version,
                    entry->released[0] ? entry->released : "-", device, notes);
         else if (device[0])
             printf("%-10s %-11s %s\n", entry->version, entry->released[0] ? entry->released : "-",
@@ -1259,21 +1284,16 @@ static void list_available(const char *manifest_path, const char *metadata_path,
         if (shown < registry_count)
             printf("\nShowing %zu of %zu releases; add --all to list every one.\n", shown,
                    registry_count);
-        puts("\nAnthropic publishes and signs every release listed. Termux Muscle installs one\n"
-             "only after that signature verifies and the release passes startup checks on\n"
-             "this device:\n"
-             "  termux-muscle update                          newest release (latest channel)\n"
-             "  termux-muscle update --claude-version X.Y.Z   one exact release\n"
-             "\n"
-             "latest and stable are Anthropic's release channels. A device-tested release\n"
-             "also went through this project's own test run on a phone; the pinned one is\n"
-             "what --claude-version pinned and --offline install.");
+        /* Two lines; versions --help explains the checks, channels and pins. */
+        puts("\ntermux-muscle update installs the newest; --claude-version X.Y.Z picks one.\n"
+             "Every release is checked before use; see termux-muscle versions --help.");
     }
     for (size_t i = 0; i < count; i++)
         json_object_put(list[i].tags);
     free(list);
     if (state)
         json_object_put(state);
+    free(active_policy);
     json_object_put(owned);
     json_object_put(metadata);
     json_object_put(manifest);

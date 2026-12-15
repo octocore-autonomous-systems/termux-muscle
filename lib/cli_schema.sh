@@ -176,13 +176,23 @@ options:
   --all         with --available, list every release
   --json        print machine readable output
 
-Without options, lists the releases installed on this device and how each was
-verified. --available reads the official npm registry and never installs
-anything: Anthropic publishes and signs every release it lists, and update
-installs one only after that signature verifies and the release passes local
-startup checks. Notes name Anthropic's channels (latest, stable) and the
-releases this project also device-tested; --all adds every release and the
-full device-test history.
+Without options, lists the releases installed on this device, the backend each
+runs on and what verified it. Both views open with one line naming the active
+release and what verified it; with --available that line also says whether an
+update is available on Anthropic's latest channel.
+
+--available reads the official npm registry and never installs anything.
+Anthropic publishes and signs every release it lists. update installs one only
+after that signature verifies and the release passes startup checks on this
+device: termux-muscle update installs the newest release (the latest channel),
+termux-muscle update --claude-version X.Y.Z one exact release.
+
+ON THIS DEVICE marks the active release and those kept for rollback. Notes
+name Anthropic's latest and stable channels (--json also keeps other tags,
+such as next) and mark "pinned · tested on this phone": the release this
+Termux Muscle version was device-tested with, which --claude-version pinned
+and --offline install. --all adds every release and marks those earlier
+Termux Muscle versions were device-tested with.
 TM_SCHEMA_HELP_VERSIONS
             ;;
         doctor) cat <<'TM_SCHEMA_HELP_DOCTOR'
