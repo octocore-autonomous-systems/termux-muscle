@@ -146,7 +146,8 @@ static char *read_interpreter(const char *path) {
     Elf64_Ehdr header;
     if (fd < 0 || pread(fd, &header, sizeof header, 0) != (ssize_t)sizeof header ||
         memcmp(header.e_ident, ELFMAG, SELFMAG) || header.e_ident[EI_CLASS] != ELFCLASS64 ||
-        header.e_phentsize != sizeof(Elf64_Phdr) || !header.e_phnum || header.e_phnum > 256)
+        header.e_phentsize != sizeof(Elf64_Phdr) || !header.e_phnum ||
+        header.e_phnum > TM_ELF_MAX_PROGRAM_HEADERS)
         tm_die("invalid_elf", "Cannot read the prepared executable's program headers.");
     char *interpreter = NULL;
     for (unsigned int i = 0; i < header.e_phnum; i++) {
@@ -175,17 +176,18 @@ static void set_interpreter(const char *binary, const char *loader) {
         tm_die("native_failed", "Cannot start patchelf.");
     if (!child) {
         int null = open("/dev/null", O_RDWR | O_CLOEXEC);
-        if (null < 0 || dup2(null, 0) < 0 || dup2(null, 1) < 0)
-            _exit(126);
+        /* Standard error stays visible: patchelf explains its own failures. */
+        if (null < 0 || dup2(null, STDIN_FILENO) < 0 || dup2(null, STDOUT_FILENO) < 0)
+            _exit(TM_CHILD_SETUP_FAILED);
         char *arguments[] = {"patchelf", "--set-interpreter", (char *)loader, (char *)binary, NULL};
         execvp(arguments[0], arguments);
-        _exit(127);
+        _exit(TM_CHILD_EXEC_FAILED);
     }
     int code = 0;
     while (waitpid(child, &code, 0) < 0)
         if (errno != EINTR)
             tm_die("native_failed", "Cannot finish preparing the executable.");
-    if (WIFEXITED(code) && WEXITSTATUS(code) == 127)
+    if (WIFEXITED(code) && WEXITSTATUS(code) == TM_CHILD_EXEC_FAILED)
         tm_die("prerequisites", "The native backend needs patchelf (Termux package: patchelf).");
     if (!WIFEXITED(code) || WEXITSTATUS(code) != 0)
         tm_die(

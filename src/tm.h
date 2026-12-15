@@ -11,6 +11,19 @@
 #define TM_VERSION "0.1.0"
 #endif
 #define TM_METADATA_MAX (1024U * 1024U)
+/* The most ELF program headers acquisition (acquire.c) and the native backend
+ * (native.c) read from one executable; acquisition's program header table has
+ * this many entries. A real executable has about ten. */
+#define TM_ELF_MAX_PROGRAM_HEADERS 256U
+/* Exit statuses of a forked child that redirects its standard streams and
+ * then executes an external tool (gpgv in acquire.c, patchelf in native.c),
+ * after the shell's convention. The child reports TM_CHILD_SETUP_FAILED when
+ * opening /dev/null or a dup2 fails, before anything runs, and
+ * TM_CHILD_EXEC_FAILED when execvp fails, which the parent reports as a
+ * missing prerequisite. A tool that itself exits 127 is indistinguishable
+ * from one that could not be executed. */
+#define TM_CHILD_SETUP_FAILED 126
+#define TM_CHILD_EXEC_FAILED 127
 #define TM_OWNER "termux-muscle"
 /* How a release runs: under PRoot with every downloaded byte unchanged, or as
  * an ordinary process prepared once at installation (see native.c). */
