@@ -73,7 +73,7 @@ while IFS= read -r file; do
         .githooks/*) fail "unexpected contributor hook: $file";;
     esac
     case "$file" in
-        scripts/check_numeric_literals.py|tests/dev/test_numeric_literals.py|scripts/cli_schema.py|scripts/readme_compatibility.py|scripts/release_edits.py|tests/dev/test_readme_compatibility.py|tests/dev/test_release_edits.py) ;; # Developer tools and their tests; never run by bootstrap.
+        scripts/check_numeric_literals.py|tests/dev/test_numeric_literals.py|scripts/cli_schema.py|scripts/readme_compatibility.py|scripts/release_edits.py|scripts/check_release_sources.py|tests/dev/test_readme_compatibility.py|tests/dev/test_release_edits.py|tests/dev/test_check_release_sources.py) ;; # Developer tools and their tests; never run by bootstrap.
         *.c|*.h|*.sh|*.md|*.yml|*.yaml|*.json|Makefile|VERSION|LICENSE|.gitignore|.clang-format|.githooks/pre-commit|docs/man/termux-muscle.1|docs/images/termux-muscle-hero.png|bin/termux-muscle) ;;
         *) fail "unexpected source file type (vendor/build artifacts are excluded): $file";;
     esac
