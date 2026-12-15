@@ -392,12 +392,22 @@ pass 'install and update choose a backend per release; repair keeps the one it r
 "${CC:-cc}" -x c -o "$scratch/reset-signals" - <<'C'
 #include <signal.h>
 #include <unistd.h>
+/* 2 is a usage error; 127 is what a shell reports for a command it could not
+ * run, so the caller sees the usual status. The checks below write them out. */
+enum failure { BAD_USAGE = 2, EXEC_FAILED = 127 };
+enum argument { COMMAND = 1, MINIMUM_COUNT };
 int main(int argc, char **argv) {
-    if (argc < 2) return 2;
+    if (argc < MINIMUM_COUNT) return BAD_USAGE;
     signal(SIGINT, SIG_DFL); signal(SIGQUIT, SIG_DFL);
-    execv(argv[1], argv + 1); return 127;
+    execv(argv[COMMAND], argv + COMMAND); return EXEC_FAILED;
 }
 C
+status=0; "$scratch/reset-signals" || status=$?
+[[ $status == 2 ]] || fail "signal reset helper usage status changed ($status)"
+status=0; "$scratch/reset-signals" "$scratch/absent program" || status=$?
+[[ $status == 127 ]] || fail "signal reset helper exec failure status changed ($status)"
+[[ $("$scratch/reset-signals" "$(command -v bash)" -c 'printf "%s" "$0"' 'forwarded argument') == 'forwarded argument' ]] ||
+    fail 'signal reset helper did not forward its command'
 for signal in HUP INT TERM; do
     reset_trace
     TM_FIXTURE_HANG_PROBE=1 PATH="$guards:$PATH" "$scratch/reset-signals" \

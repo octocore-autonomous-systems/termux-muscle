@@ -294,6 +294,52 @@ cp -- "$scratch/native receipt" "$native_release/payload.json"
 native > /dev/null
 pass 'altered native files and receipts are rejected before execution'
 
+# The probe's own protocol. Its statuses are written out here, independently of
+# the names in runtime_probe.c: 64 usage, 71 exec, 72 unreadable own path,
+# 73 own path mismatch, 74 ready file, 75 fork, 76 setsid, 77 record file.
+# 72 and 76 cannot be provoked here: /proc/self/exe is always readable, and a
+# freshly forked child never leads a process group, so its setsid succeeds.
+# A wrong layout could leave a mode waiting forever, so each call has a deadline.
+probe_status() {
+    local expected=$1 message=$2; shift 2
+    status=0; timeout -k 1 20 "$@" > "$scratch/probe-status.out" 2> "$scratch/probe-status.err" || status=$?
+    [[ $status == "$expected" ]] || fail "$message (status $status)"
+}
+probe_status 64 'probe accepted no mode' "$scratch/probe"
+grep -Fxq 'fixture: unsupported invocation' "$scratch/probe-status.err" || fail 'probe usage was not explained'
+probe_status 64 'probe accepted an unknown mode' "$scratch/probe" --unknown
+probe_status 64 'probe accepted nested without a prefix' "$scratch/probe" --nested "$core" "$native_root"
+probe_status 64 'probe accepted nested-exact without a release' "$scratch/probe" --nested-exact "$core" "$native_root" "$native_prefix"
+probe_status 64 'probe accepted a nested shell probe with an extra operand' \
+    "$scratch/probe" --nested-shell-probe "$core" "$native_root" "$native_prefix" extra
+probe_status 64 'probe accepted supervision without a record file' \
+    "$scratch/probe" --supervise "$core" "$native_root" "$native_prefix" "$native_id" "$scratch/ready"
+probe_status 64 'probe accepted hold without a ready file' "$scratch/probe" --hold
+probe_status 64 'probe accepted native-ok with an operand' "$scratch/probe" --native-ok extra
+probe_status 64 'probe accepted portable without a command' "$scratch/probe" --portable
+probe_status 64 'probe accepted exec-argv0 without an argument vector' "$scratch/probe" --exec-argv0 "$scratch/probe"
+probe_status 71 'probe portable exec failure status changed' "$scratch/probe" --portable "$scratch/absent program"
+probe_status 71 'probe exec-argv0 failure status changed' "$scratch/probe" --exec-argv0 "$scratch/absent program" name
+probe_status 73 'probe accepted a wrong own path' "$scratch/probe" --self-path "$scratch/another probe"
+probe_status 0 'probe rejected its own path' "$scratch/probe" --self-path "$(realpath -- "$scratch/probe")"
+[[ $(< "$scratch/probe-status.out") == native-identity-ok ]] || fail 'probe did not confirm its own path'
+probe_status 74 'probe ready-file failure status changed' "$scratch/probe" --hold "$scratch/absent directory/ready"
+# The supervised child cannot start this core and ends at once.
+probe_status 77 'probe record-file failure status changed' "$scratch/probe" --supervise "$scratch/absent core" \
+    "$native_root" "$native_prefix" "$native_id" "$scratch/ready" "$scratch/absent directory/record"
+probe_status 75 'probe fork failure status changed' \
+    bash -c 'ulimit -u 1; exec "$@"' bash "$scratch/probe" --supervise "$scratch/absent core" \
+    "$native_root" "$native_prefix" "$native_id" "$scratch/ready" "$scratch/record"
+"$scratch/probe" --exec-argv0 "$scratch/probe" 'custom name' --report 'first operand' '' > "$scratch/probe-argv0" ||
+    fail 'probe exec-argv0 did not start the program it named'
+[[ $(grep -E '^(self|arg):' "$scratch/probe-argv0") == "$(line self 'custom name')"$'\n'"$(line arg 'first operand')"$'\n'"$(line arg '')" ]] ||
+    fail 'probe exec-argv0 did not forward its argument vector'
+[[ $("$core" run "$native_root" "$native_prefix" current probe -- --nested "$core" "$native_root" "$native_prefix") == native-identity-ok ]] ||
+    fail 'nested native launch did not start the same release executable'
+[[ $("$core" run "$native_root" "$native_prefix" current probe -- --nested-exact "$core" "$native_root" "$native_prefix" "$native_id") == native-ok ]] ||
+    fail 'nested launch of the exact current release failed'
+pass 'runtime probe statuses, operand layouts, argument forwarding and nested launches'
+
 # A running native session holds its release against cleanup, as PRoot's does.
 "$core" with-lock "$native_root" existing -- bash "$script" --fixture-native \
     "$core" "$native_root" "$native_prefix" "$scratch/probe" "$scratch/loader" "$resolver_object" > /dev/null
@@ -326,10 +372,25 @@ pass 'a running native session keeps its release through cleanup and frees it on
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror "$repo/tests/resolver_fixture.c" -o "$scratch/resolver-fixture" -ldl
 printf 'nameserver 192.0.2.53\n' > "$scratch/resolver file"
 resolved() { TM_RESOLV_CONF=$1 "$scratch/resolver-fixture" "$resolver_object" "${2:-empty}"; }
-[[ $(resolved "$scratch/resolver file") == "cloexec $scratch/resolver file" ]] || fail 'resolver file was not opened close-on-exec on descriptor 99'
-[[ $(resolved "$scratch/resolver file" occupied) == "cloexec $scratch/resolver file" ]] || fail 'a descriptor already on 99 was kept'
+[[ $(resolved "$scratch/resolver file") == "99 cloexec $scratch/resolver file" ]] || fail 'resolver file was not opened close-on-exec on descriptor 99'
+[[ $(resolved "$scratch/resolver file" occupied) == "99 cloexec $scratch/resolver file" ]] || fail 'a descriptor already on 99 was kept'
 [[ $(resolved "$scratch/absent resolver") == none ]] || fail 'a missing resolver file produced a descriptor'
-[[ $(resolved "$scratch/absent resolver" occupied) == 'inherited /dev/null' ]] || fail 'a missing resolver file disturbed descriptor 99'
+[[ $(resolved "$scratch/absent resolver" occupied) == '99 inherited /dev/null' ]] || fail 'a missing resolver file disturbed descriptor 99'
+# The private loader reads this path in place of /etc/resolv.conf (src/native.c).
+# A substitution keeps the constant's 16 bytes, and through it a process that
+# loaded the object reads the file the launcher selected.
+loader_resolver_path=/proc/self/fd/99 musl_resolver_path=/etc/resolv.conf
+[[ ${#loader_resolver_path} == 16 && ${#musl_resolver_path} == 16 ]] || fail 'the loader resolver path changed length'
+[[ $(LD_PRELOAD=$resolver_object TM_RESOLV_CONF="$scratch/resolver file" cat "$loader_resolver_path") == 'nameserver 192.0.2.53' ]] ||
+    fail 'the loader resolver path did not reach the selected file'
+# The fixture's own statuses: 64 usage, 65 the occupied descriptor could not be
+# prepared (here because 99 is beyond the descriptor limit), 66 dlopen refused.
+status=0; "$scratch/resolver-fixture" "$resolver_object" > /dev/null || status=$?
+[[ $status == 64 ]] || fail 'resolver fixture usage status changed'
+status=0; (ulimit -n 64; exec "$scratch/resolver-fixture" "$resolver_object" occupied) > /dev/null || status=$?
+[[ $status == 65 ]] || fail 'resolver fixture descriptor setup status changed'
+status=0; "$scratch/resolver-fixture" "$scratch/absent object.so" empty > /dev/null 2>&1 || status=$?
+[[ $status == 66 ]] || fail 'resolver fixture load failure status changed'
 [[ $(cd -- "$scratch" && resolved 'resolver file') == none ]] || fail 'a relative resolver path was opened'
 [[ $(env -u TM_RESOLV_CONF "$scratch/resolver-fixture" "$resolver_object" empty) == none ]] || fail 'a descriptor appeared with no resolver named'
 # musl satisfies a dependency named libc itself; anything else would not load.

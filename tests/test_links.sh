@@ -17,57 +17,76 @@ cat > "$scratch/fixture.c" <<'C'
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+/* The editor's own statuses, one per setup step, so a broken fixture names the
+ * step that failed. Any of them stops the test under set -e; the checks after
+ * compilation write the numbers out. 64 is a usage error, as in sysexits. */
+enum failure {
+    BAD_USAGE = 64,
+    MISSING_FIELD = 80,
+    STAGE_NO_PARENT = 81,
+    STAGE_CREATE_FAILED = 82,
+    STAGE_STAT_FAILED = 83,
+    STAGE_RECORD_FAILED = 84,
+    INDEX_UNREADABLE = 85,
+    BACKUP_WRITE_FAILED = 86,
+    UNKNOWN_OPERATION = 87,
+    PENDING_WRITE_FAILED = 88,
+    INDEX_WRITE_FAILED = 89,
+    LEGACY_WRITE_FAILED = 90,
+    INSTALLED_WRITE_FAILED = 91,
+};
+enum argument { OPERATION = 1, ROOT, COMMAND, ARGUMENT_COUNT };
 static json_object *field(json_object *j, const char *key) {
     json_object *value = NULL;
-    if (!json_object_object_get_ex(j, key, &value)) exit(80);
+    if (!json_object_object_get_ex(j, key, &value)) exit(MISSING_FIELD);
     return value;
 }
 int main(int argc, char **argv) {
-    if (argc != 4) return 64;
+    if (argc != ARGUMENT_COUNT) return BAD_USAGE;
     char index_path[4096], pending_path[4096];
-    snprintf(index_path, sizeof index_path, "%s/links.json", argv[2]);
-    snprintf(pending_path, sizeof pending_path, "%s/links-pending.json", argv[2]);
-    if (!strcmp(argv[1], "stage")) {
+    snprintf(index_path, sizeof index_path, "%s/links.json", argv[ROOT]);
+    snprintf(pending_path, sizeof pending_path, "%s/links-pending.json", argv[ROOT]);
+    if (!strcmp(argv[OPERATION], "stage")) {
         json_object *operation = json_object_from_file(pending_path);
-        char staged[4096], *parent = strdup(argv[3]);
-        char *slash = strrchr(parent, '/'); if (!slash) return 81; *slash = 0;
+        char staged[4096], *parent = strdup(argv[COMMAND]);
+        char *slash = strrchr(parent, '/'); if (!slash) return STAGE_NO_PARENT; *slash = 0;
         const char *name = getenv("TM_TEST_STAGED_NAME");
         if (!name) name = ".tm-link-0123456789abcdef01234567.tmp";
         snprintf(staged, sizeof staged, "%s/%s", parent, name);
-        FILE *file = fopen(staged, "w"); if (!file) return 82;
+        FILE *file = fopen(staged, "w"); if (!file) return STAGE_CREATE_FAILED;
         fputs("partial original command", file); fclose(file);
-        struct stat info; if (lstat(staged, &info)) return 83;
+        struct stat info; if (lstat(staged, &info)) return STAGE_STAT_FAILED;
         json_object_object_add(operation, "temporary", json_object_new_string(name));
         json_object_object_add(operation, "temporary_device", json_object_new_int64(info.st_dev));
         json_object_object_add(operation, "temporary_inode", json_object_new_int64(info.st_ino));
         int result = json_object_to_file_ext(pending_path, operation, JSON_C_TO_STRING_PRETTY);
-        json_object_put(operation); free(parent); return result ? 84 : 0;
+        json_object_put(operation); free(parent); return result ? STAGE_RECORD_FAILED : 0;
     }
     json_object *index = json_object_from_file(index_path);
-    if (!index) return 85;
-    json_object *entries = field(index, "entries"), *entry = field(entries, argv[3]);
-    if (!strcmp(argv[1], "backup")) {
+    if (!index) return INDEX_UNREADABLE;
+    json_object *entries = field(index, "entries"), *entry = field(entries, argv[COMMAND]);
+    if (!strcmp(argv[OPERATION], "backup")) {
         puts(json_object_get_string(field(entry, "backup"))); json_object_put(index); return 0;
     }
-    if (!strcmp(argv[1], "bad-backup")) {
+    if (!strcmp(argv[OPERATION], "bad-backup")) {
         const char *name = getenv("TM_TEST_BACKUP_NAME");
         json_object_object_add(entry, "backup", json_object_new_string(name ? name : "../../unrelated.bin"));
         int result = json_object_to_file_ext(index_path, index, JSON_C_TO_STRING_PRETTY);
-        json_object_put(index); return result ? 86 : 0;
+        json_object_put(index); return result ? BACKUP_WRITE_FAILED : 0;
     }
-    if (!strcmp(argv[1], "legacy-manual")) {
+    if (!strcmp(argv[OPERATION], "legacy-manual")) {
         json_object_object_del(entry, "installed");
         int result = json_object_to_file_ext(index_path, index, JSON_C_TO_STRING_PRETTY);
-        json_object_put(index); return result ? 90 : 0;
+        json_object_put(index); return result ? LEGACY_WRITE_FAILED : 0;
     }
-    if (!strcmp(argv[1], "bad-installed")) {
+    if (!strcmp(argv[OPERATION], "bad-installed")) {
         json_object_object_add(field(entry, "installed"), "mode", json_object_new_int(0600));
         int result = json_object_to_file_ext(index_path, index, JSON_C_TO_STRING_PRETTY);
-        json_object_put(index); return result ? 91 : 0;
+        json_object_put(index); return result ? INSTALLED_WRITE_FAILED : 0;
     }
-    int restore = !strcmp(argv[1], "pending-restore");
-    int update = !strcmp(argv[1], "pending-update");
-    if (!restore && !update && strcmp(argv[1], "pending-install")) return 87;
+    int restore = !strcmp(argv[OPERATION], "pending-restore");
+    int update = !strcmp(argv[OPERATION], "pending-update");
+    if (!restore && !update && strcmp(argv[OPERATION], "pending-install")) return UNKNOWN_OPERATION;
     json_object *operation = json_object_new_object(), *link = json_object_new_object();
     json_object_object_add(link, "kind", json_object_new_string("symlink"));
     json_object_object_add(link, "target", json_object_get(field(entry, "target")));
@@ -83,17 +102,17 @@ int main(int argc, char **argv) {
     json_object_object_add(operation, "after", json_object_get(restore ? field(entry, "original") : link));
     if (update) {
         char old_path[4096];
-        snprintf(old_path, sizeof old_path, "%s/test-old-links.json", argv[2]);
+        snprintf(old_path, sizeof old_path, "%s/test-old-links.json", argv[ROOT]);
         json_object *old_index = json_object_from_file(old_path);
-        json_object *old_entry = field(field(old_index, "entries"), argv[3]);
+        json_object *old_entry = field(field(old_index, "entries"), argv[COMMAND]);
         json_object_object_add(operation, "before", json_object_get(field(old_entry, "installed")));
         json_object_put(index); index = old_index;
     }
-    if (json_object_to_file_ext(pending_path, operation, JSON_C_TO_STRING_PRETTY)) return 88;
-    if (!restore && !update) json_object_object_del(entries, argv[3]);
+    if (json_object_to_file_ext(pending_path, operation, JSON_C_TO_STRING_PRETTY)) return PENDING_WRITE_FAILED;
+    if (!restore && !update) json_object_object_del(entries, argv[COMMAND]);
     int result = json_object_to_file_ext(index_path, index, JSON_C_TO_STRING_PRETTY);
     json_object_put(operation); json_object_put(link); json_object_put(index);
-    return result ? 89 : 0;
+    return result ? INDEX_WRITE_FAILED : 0;
 }
 C
 # shellcheck disable=SC2046 # pkg-config deliberately supplies compiler arguments.
@@ -124,6 +143,40 @@ restore_fixture_bytes() {
     rm -- "$command_path"
     printf 'original launcher\n' > "$command_path"; chmod 751 "$command_path"
 }
+
+# The editor's own failures, written out here. A read-only index or a directory
+# in place of the pending record makes a write fail.
+helper_fails() {
+    local expected=$1 message=$2; shift 2
+    local status=0; "$scratch/fixture" "$@" > /dev/null 2>&1 || status=$?
+    [[ $status == "$expected" ]] || fail "$message (status $status)"
+}
+helper="$scratch/helper root"
+mkdir -- "$helper"
+helper_fails 64 'editor accepted a missing operand' backup "$helper"
+helper_fails 85 'editor read an absent index' backup "$helper" /commands/claude
+helper_fails 81 'editor staged a command without a directory' stage "$helper" claude
+helper_fails 82 'editor staged into an absent directory' stage "$helper" "$scratch/absent directory/claude"
+printf '{"installation_id":"fixture","entries":{"/commands/claude":{"target":"/t","original":{"kind":"absent"},"installed":{"kind":"symlink"},"backup":"b"}}}\n' > "$helper/links.json"
+helper_fails 80 'editor found an absent entry' backup "$helper" /commands/other
+helper_fails 87 'editor accepted an unknown operation' unknown "$helper" /commands/claude
+[[ $("$scratch/fixture" backup "$helper" /commands/claude) == b ]] || fail 'editor did not read a synthetic entry'
+mkdir -- "$helper/links-pending.json"
+helper_fails 88 'editor wrote a pending record over a directory' pending-restore "$helper" /commands/claude
+rmdir -- "$helper/links-pending.json"
+# File modes do not stop root, so these run only for an ordinary user.
+if ((EUID != 0)); then
+    chmod 400 "$helper/links.json"
+    helper_fails 86 'editor wrote a read-only index (backup)' bad-backup "$helper" /commands/claude
+    helper_fails 90 'editor wrote a read-only index (legacy)' legacy-manual "$helper" /commands/claude
+    helper_fails 91 'editor wrote a read-only index (installed)' bad-installed "$helper" /commands/claude
+    helper_fails 89 'editor wrote a read-only index (pending)' pending-install "$helper" /commands/claude
+    [[ -s $helper/links-pending.json ]] || fail 'editor did not write the pending record before the index'
+    chmod 400 "$helper/links-pending.json"
+    helper_fails 84 'editor wrote a read-only pending record (stage)' stage "$helper" "$helper/claude"
+    [[ -f $helper/.tm-link-0123456789abcdef01234567.tmp ]] || fail 'editor did not stage its temporary file'
+fi
+pass 'test JSON editor reports each failed setup step with its own status'
 
 new_case regular
 original_file

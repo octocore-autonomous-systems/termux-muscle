@@ -150,16 +150,26 @@ cat > "$scratch/lease-holder.c" <<'C'
 #include <stdio.h>
 #include <sys/file.h>
 #include <unistd.h>
+/* The holder's own statuses, in the sysexits range; the checks after
+ * compilation write the numbers out. */
+enum failure { BAD_USAGE = 64, LEASE_FAILED = 65, READY_FILE_FAILED = 66 };
+enum argument { LEASE = 1, READY_FILE, ARGUMENT_COUNT };
 int main(int argc, char **argv) {
-    if (argc != 3) return 64;
-    int lease = open(argv[1], O_RDWR);
-    if (lease < 0 || flock(lease, LOCK_SH)) return 65;
-    FILE *ready = fopen(argv[2], "w");
-    if (!ready || fputs("ready", ready) < 0 || fclose(ready)) return 66;
+    if (argc != ARGUMENT_COUNT) return BAD_USAGE;
+    int lease = open(argv[LEASE], O_RDWR);
+    if (lease < 0 || flock(lease, LOCK_SH)) return LEASE_FAILED;
+    FILE *ready = fopen(argv[READY_FILE], "w");
+    if (!ready || fputs("ready", ready) < 0 || fclose(ready)) return READY_FILE_FAILED;
     for (;;) pause();
 }
 C
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror "$scratch/lease-holder.c" -o "$scratch/lease-holder"
+status=0; "$scratch/lease-holder" "$root/releases/$runtime/.lease" || status=$?
+[[ $status == 64 ]] || fail "lease holder usage status changed ($status)"
+status=0; "$scratch/lease-holder" "$scratch/absent lease" "$scratch/ready" || status=$?
+[[ $status == 65 && ! -e $scratch/ready ]] || fail "lease holder lease failure status changed ($status)"
+status=0; "$scratch/lease-holder" "$root/releases/$runtime/.lease" "$scratch/absent directory/ready" || status=$?
+[[ $status == 66 ]] || fail "lease holder ready-file failure status changed ($status)"
 "$scratch/lease-holder" "$root/releases/$runtime/.lease" "$scratch/ready" & holder=$!
 wait_holder
 rejects busy tooling uninstall

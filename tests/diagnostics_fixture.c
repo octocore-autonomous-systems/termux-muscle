@@ -5,6 +5,14 @@
 #include <assert.h>
 #include <sys/prctl.h>
 
+/* The fixture's own results when it runs as a child. The tests below write the
+ * numbers out themselves. 127 is what a shell reports for a command it could
+ * not run, so a caller of exec-reset-signals sees the usual status. */
+enum fixture_status {
+    FIXTURE_UNSUPPORTED = 2,
+    FIXTURE_EXEC_FAILED = 127,
+};
+
 static void evidence(const char *events, int code, const char *status, const char *detail) {
     probe_result probe = {.text = (char *)events, .size = strlen(events), .code = code};
     json_object *result = model_result("claude-fable-5-1", &probe);
@@ -170,6 +178,18 @@ static void status_and_budget_tests(const char *self) {
     puts("PASS diagnostics statuses 125, 127 and 128+N, exact output cap, model ID and set limits, "
          "and the 56-argument probe boundary");
 }
+/* The fixture's own child results, written out independently of its names. */
+static void fixture_status_tests(const char *self) {
+    char *unknown[] = {(char *)self, "unknown-mode", NULL};
+    probe_result result = capture(unknown, NULL, 1000, 4096, NULL, NULL);
+    assert(result.code == 2);
+    free(result.text);
+    char *missing[] = {(char *)self, "exec-reset-signals", "/nonexistent/termux-muscle-command",
+                       NULL};
+    result = capture(missing, NULL, 1000, 4096, NULL, NULL);
+    assert(result.code == 127);
+    free(result.text);
+}
 static void tests(const char *self, const char *pid_path) {
     evidence(ASSISTANT RESULT, 0, "PASS", "exact_model_verified");
     evidence("{\"type\":\"system\",\"model\":\"claude-fable-5-1\"}\n" RESULT, 0, "SKIP",
@@ -239,6 +259,7 @@ static void tests(const char *self, const char *pid_path) {
      * after SIGKILL is deliberately outside the evidence claim. */
     interruption(self, pid_path, SIGKILL);
     status_and_budget_tests(self);
+    fixture_status_tests(self);
     puts(
         "PASS diagnostics parser redaction, model evidence, bounds, deadlines, signal cleanup and direct-child parent-death signal");
 }
@@ -355,13 +376,15 @@ int main(int argc, char **argv) {
         size_t size;
         char *scenario = tm_read_file(scenario_path, 128, &size);
         free(scenario_path);
+        /* A failing client may use any nonzero status; startup acceptance
+         * reports each as probe_failed, so this one has no meaning of its own. */
         if (!strcmp(scenario, "fail")) {
             fputs("PRIVATE_SECRET unsupported option", stderr);
-            return 9;
+            return 9; /* numeric-ok: simulated Claude Code failure */
         }
         if (!strcmp(scenario, "signal")) {
             raise(SIGSEGV);
-            return 9;
+            return 9; /* numeric-ok: simulated failure if the signal is caught */
         }
         if (!strcmp(scenario, "timeout")) {
             for (;;)
@@ -407,7 +430,7 @@ int main(int argc, char **argv) {
         assert(signal(SIGINT, SIG_DFL) != SIG_ERR);
         assert(signal(SIGQUIT, SIG_DFL) != SIG_ERR);
         execv(argv[2], argv + 2);
-        return 127;
+        return FIXTURE_EXEC_FAILED;
     }
     if (argc == 3 && !strcmp(argv[1], "tests")) {
         tests(argv[0], argv[2]);
@@ -471,5 +494,5 @@ int main(int argc, char **argv) {
         validate_report(argv[2]);
         return 0;
     }
-    return 2;
+    return FIXTURE_UNSUPPORTED;
 }

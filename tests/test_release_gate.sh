@@ -16,33 +16,37 @@ int tm_tooling_main(int argc, char **argv) {(void)argc;(void)argv;return 0;}
 #ifndef OMIT_REPORT
 int tm_report_main(int argc, char **argv) {(void)argc;(void)argv;return 0;}
 #endif
+/* The test-only JSON editor's one failure: the path, value or operation does
+ * not fit the document (sysexits' EX_DATAERR). The checks below write 65 out. */
+enum { EDIT_FAILED = 65 };
+#define EDIT_PREFIX "fixture-"
 int main(int argc, char **argv) {
-    if (argc >= 4 && !strncmp(argv[1],"fixture-",8)) {
+    if (argc >= 4 && !strncmp(argv[1],EDIT_PREFIX,sizeof EDIT_PREFIX - 1)) {
         json_object *object=tm_json_read(argv[2]), *parent=object, *value=NULL;
         char *key=tm_strdup(argv[3]), *save=NULL, *part=strtok_r(key,".",&save);
         while(part) {
             char *next=strtok_r(NULL,".",&save);
             if(!next)break;
             if(json_object_is_type(parent,json_type_array)) parent=json_object_array_get_idx(parent,(size_t)atoi(part));
-            else if(!json_object_object_get_ex(parent,part,&parent))return 65;
+            else if(!json_object_object_get_ex(parent,part,&parent))return EDIT_FAILED;
             part=next;
         }
         if(!strcmp(argv[1],"fixture-get")) {
-            if(!json_object_object_get_ex(parent,part,&value))return 65;
+            if(!json_object_object_get_ex(parent,part,&value))return EDIT_FAILED;
             puts(json_object_get_string(value));
         } else if(!strcmp(argv[1],"fixture-delete")) {
             json_object_object_del(parent,part);tm_json_write(argv[2],object);
         } else if(!strcmp(argv[1],"fixture-duplicate")) {
-            if(!json_object_object_get_ex(parent,part,&value))return 65;
+            if(!json_object_object_get_ex(parent,part,&value))return EDIT_FAILED;
             json_object_array_add(value,json_object_get(json_object_array_get_idx(value,0)));
             tm_json_write(argv[2],object);
         } else if(argc==5 && !strcmp(argv[1],"fixture-set")) {
             value=json_tokener_parse(argv[4]);
-            if(!value && strcmp(argv[4],"null"))return 65;
+            if(!value && strcmp(argv[4],"null"))return EDIT_FAILED;
             if(json_object_is_type(parent,json_type_array))json_object_array_put_idx(parent,(size_t)atoi(part),value);
             else json_object_object_add(parent,part,value);
             tm_json_write(argv[2],object);
-        } else return 65;
+        } else return EDIT_FAILED;
         json_object_put(object);free(key);return 0;
     }
     return tm_release_main(argc-1,argv+1);
@@ -107,6 +111,18 @@ check() {
 reset() { cp "$work/baseline-manifest.json" "$manifest"; cp "$work/baseline-report.json" "$report"; }
 reject() { check; [[ $status != 0 ]] || fail "$1"; ((count+=1)); reset; }
 check; [[ $status == 0 ]] || fail 'valid synthetic evidence rejected'; ((count+=1))
+# The editor's failure status, written out independently of the driver's name.
+edit_fails() {
+    set +e; "$work/verifier" "$@" > /dev/null 2> "$work/error"; status=$?; set -e
+    [[ $status == 65 ]] || fail "test JSON editor did not fail with 65: $* (status $status)"
+}
+edit_fails fixture-get "$work/baseline-manifest.json" claude.absent_field
+edit_fails fixture-get "$work/baseline-manifest.json" absent_object.version
+edit_fails fixture-duplicate "$work/baseline-manifest.json" absent_array
+edit_fails fixture-set "$work/baseline-manifest.json" claude.version 'not json'
+edit_fails fixture-rename "$work/baseline-manifest.json" claude.version
+cmp -s "$manifest" "$work/baseline-manifest.json" || fail 'a failed edit changed the manifest'
+((count+=1))
 
 for id in 0 1 2 3 4 5 6; do
     set_json "$report" "checks.$id.status" '"SKIP"'; reject "required skipped check $id accepted"
