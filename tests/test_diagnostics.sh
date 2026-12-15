@@ -121,6 +121,49 @@ journal_digest=$("$TM_CORE" sha256 "$link_root/links.json")
 [[ $("$TM_CORE" sha256 "$link_root/links.json") == "$journal_digest" && ! -e $command_dir/claude ]]
 printf '%s\n' 'PASS command-link ownership, npm replacement and missing-command detection, empty-index SKIP, malformed journal rejection and redaction; fixtures preserved'
 
+# Receipt metadata reaches the report only from a current, verified release.
+# The probe's own statuses: 10 with no current release, 11 for a receipt whose
+# musl version cannot be reported.
+metadata_release() {
+    "$TM_CORE" with-lock "$1" existing -- bash -c '
+        set -euo pipefail
+        core=$1 root=$2 musl=$3
+        id=$("$core" state "$root" candidate 2.1.270)
+        release=$root/releases/$id
+        mkdir -- "$release/lib"
+        printf "binary\n" > "$release/claude"
+        printf "loader\n" > "$release/lib/ld-musl-aarch64.so.1"
+        printf "{\"schema\":1,\"backend\":\"unmodified-musl-proot\",\"version\":\"2.1.270\",\"claude\":{\"binary_sha256\":\"%s\"},\"musl\":{\"version\":\"%s\",\"loader_sha256\":\"%s\"}}\n" \
+            "$("$core" sha256 "$release/claude")" "$musl" "$("$core" sha256 "$release/lib/ld-musl-aarch64.so.1")" > "$release/payload.json"
+        printf "{\"status\":\"PASS\",\"version\":\"2.1.270\"}\n" > "$release/test-acceptance.json"
+        "$core" state "$root" validate "$id" "$release/test-acceptance.json"
+        "$core" state "$root" activate "$id"
+    ' _ "$TM_CORE" "$1" "$2"
+}
+for case in empty valid invalid; do
+    metadata_root=$temporary/metadata-$case
+    "$TM_CORE" with-lock "$metadata_root" create -- true
+    case $case in
+        empty) expected=10 ;;
+        valid) expected=0; metadata_release "$metadata_root" 1.2.6-r2 ;;
+        invalid) expected=11; metadata_release "$metadata_root" PRIVATE_SECRET ;;
+    esac
+    "$temporary/fixture" metadata "$metadata_root" "$expected"
+done
+printf '%s\n' 'PASS receipt metadata statuses 0, 10 and 11 from real stores'
+
+# Up to eight explicit models; a ninth is refused before any probe runs.
+models=()
+for index in 1 2 3 4 5 6 7 8; do models+=(--model "claude-fixture-$index"); done
+"$TM_CORE" report "$temporary/absent" "$TM_PREFIX" "$repository" "${models[@]}" > "$temporary/eight-models.json" 2>/dev/null || :
+[[ $(grep -o '"requested"' "$temporary/eight-models.json" | wc -l) == 8 ]]
+grep -q '"detail_code": *"runtime_unavailable"' "$temporary/eight-models.json"
+if "$TM_CORE" report "$temporary/absent" "$TM_PREFIX" "$repository" "${models[@]}" --model claude-fixture-9 \
+    > "$temporary/nine-models.json" 2> "$temporary/nine-models.err"; then exit 1; fi
+[[ ! -s $temporary/nine-models.json ]]
+grep -q 'invalid_model' "$temporary/nine-models.err"
+printf '%s\n' 'PASS eight explicit models are reported and a ninth is refused'
+
 # Even when version/help succeed, full initialization can fail. Exercise the
 # real bounded C gate with a fake vendor process; no account or network access.
 mkdir -p "$temporary/startup-prefix/bin"
