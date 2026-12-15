@@ -5,60 +5,96 @@
 #include <string.h>
 #include <openssl/evp.h>
 
+/* lib/tooling.sh passes the self-update result as positional fields. "-"
+ * stands for an absent target, error code, message or event file. */
+enum self_update_field {
+    SELF_UPDATE_CURRENT = 1,
+    SELF_UPDATE_TARGET,
+    SELF_UPDATE_FORCED,
+    SELF_UPDATE_RESULT,
+    SELF_UPDATE_EXIT_CODE,
+    SELF_UPDATE_ERROR_CODE,
+    SELF_UPDATE_MESSAGE,
+    SELF_UPDATE_TRANSCRIPT,
+    SELF_UPDATE_COMPLETE,
+    SELF_UPDATE_EVENTS,
+    SELF_UPDATE_FIELDS /* argc, counting the command name */
+};
+/* The transcript cap in bytes: 32 MiB. The shell stops capture at the same
+ * size; one byte read past it tells a larger file from one at the cap. */
+#define TRANSCRIPT_MAX (32UL * 1024UL * 1024UL)
+/* At most 7 stage events, and one more slot for the implicit "manager" stage
+ * when the first event does not start at offset 0. */
+#define STAGE_EVENTS_MAX 7
+#define STAGE_SLOTS (STAGE_EVENTS_MAX + 1)
+/* A stage name is lower-case letters and underscores. */
+#define STAGE_NAME_CHARS 23
+/* An event line holds a name, a space, a decimal offset and a newline. */
+#define EVENT_LINE_BYTES 80
+/* Base64 text for N bytes: 4 characters per 3 bytes, and a NUL. */
+static size_t base64_size(size_t n) {
+    return 4 * ((n + 2) / 3) + 1;
+}
+
 /* Serialize the self-update result in C. Base64 preserves arbitrary tool
  * output, including NUL and invalid UTF-8, in a valid JSON document. The
  * caller caps the transcript before invoking this command. */
 static int self_update_json(int argc, char **argv) {
-    if (argc != 11)
+    if (argc != SELF_UPDATE_FIELDS)
         tm_die("usage", "Invalid self-update result arguments.");
     json_object *result = json_object_new_object();
     json_object_object_add(result, "schema",
                            json_object_new_string("termux-muscle.self-update.v1"));
-    json_object_object_add(result, "current_version", json_object_new_string(argv[1]));
+    const char *target = argv[SELF_UPDATE_TARGET], *error = argv[SELF_UPDATE_ERROR_CODE],
+               *message = argv[SELF_UPDATE_MESSAGE], *event_path = argv[SELF_UPDATE_EVENTS];
+    json_object_object_add(result, "current_version",
+                           json_object_new_string(argv[SELF_UPDATE_CURRENT]));
     json_object_object_add(result, "target_version",
-                           !strcmp(argv[2], "-") ? NULL : json_object_new_string(argv[2]));
-    json_object_object_add(result, "forced", json_object_new_boolean(!strcmp(argv[3], "true")));
-    json_object_object_add(result, "result", json_object_new_string(argv[4]));
-    json_object_object_add(result, "exit_code", json_object_new_int(atoi(argv[5])));
+                           !strcmp(target, "-") ? NULL : json_object_new_string(target));
+    json_object_object_add(result, "forced",
+                           json_object_new_boolean(!strcmp(argv[SELF_UPDATE_FORCED], "true")));
+    json_object_object_add(result, "result", json_object_new_string(argv[SELF_UPDATE_RESULT]));
+    json_object_object_add(result, "exit_code",
+                           json_object_new_int(atoi(argv[SELF_UPDATE_EXIT_CODE])));
     json_object_object_add(result, "error_code",
-                           !strcmp(argv[6], "-") ? NULL : json_object_new_string(argv[6]));
+                           !strcmp(error, "-") ? NULL : json_object_new_string(error));
     json_object_object_add(result, "message",
-                           !strcmp(argv[7], "-") ? NULL : json_object_new_string(argv[7]));
-    FILE *stream = fopen(argv[8], "rb");
+                           !strcmp(message, "-") ? NULL : json_object_new_string(message));
+    FILE *stream = fopen(argv[SELF_UPDATE_TRANSCRIPT], "rb");
     if (!stream)
         tm_die("log_missing", "Cannot read self-update transcript.");
-    char *bytes = malloc(33554433);
+    char *bytes = malloc(TRANSCRIPT_MAX + 1);
     if (!bytes)
         tm_die("out_of_memory", "Cannot allocate self-update transcript.");
-    size_t length = fread(bytes, 1, 33554433, stream);
-    if (ferror(stream) || length > 33554432 || !feof(stream))
+    size_t length = fread(bytes, 1, TRANSCRIPT_MAX + 1, stream);
+    if (ferror(stream) || length > TRANSCRIPT_MAX || !feof(stream))
         tm_die("log_too_large", "Self-update transcript exceeds 32 MiB.");
     fclose(stream);
     /* Build/test output is arbitrary bytes, so base64 keeps even non-UTF-8 and
      * NUL output round-trippable without emitting invalid JSON. */
-    size_t encoded_size = 4 * ((length + 2) / 3) + 1;
-    unsigned char *encoded = malloc(encoded_size);
+    unsigned char *encoded = malloc(base64_size(length));
     if (!encoded)
         tm_die("out_of_memory", "Cannot encode self-update transcript.");
     EVP_EncodeBlock(encoded, (unsigned char *)bytes, (int)length);
     json_object *transcript = json_object_new_object();
     json_object_object_add(transcript, "complete",
-                           json_object_new_boolean(!strcmp(argv[9], "true")));
+                           json_object_new_boolean(!strcmp(argv[SELF_UPDATE_COMPLETE], "true")));
     json_object_object_add(transcript, "encoding", json_object_new_string("base64"));
     json_object_object_add(transcript, "combined_output_base64",
                            json_object_new_string((char *)encoded));
     json_object *stages = json_object_new_array();
-    FILE *events = strcmp(argv[10], "-") ? fopen(argv[10], "r") : NULL;
-    if (strcmp(argv[10], "-") && !events)
+    FILE *events = strcmp(event_path, "-") ? fopen(event_path, "r") : NULL;
+    if (strcmp(event_path, "-") && !events)
         tm_die("invalid_events", "Cannot read self-update stage events.");
-    size_t offsets[8] = {0}, stage_count = 0;
-    char names[8][24] = {{0}}, event_line[80];
+    size_t offsets[STAGE_SLOTS] = {0}, stage_count = 0;
+    char names[STAGE_SLOTS][STAGE_NAME_CHARS + 1] = {{0}}, event_line[EVENT_LINE_BYTES];
     if (events) {
         while (fgets(event_line, sizeof(event_line), events)) {
             unsigned long long offset;
-            char name[24], extra;
-            if (stage_count == 7 ||
-                sscanf(event_line, "%23[a-z_] %llu %c", name, &offset, &extra) != 2 ||
+            char name[STAGE_NAME_CHARS + 1], extra;
+            if (stage_count == STAGE_EVENTS_MAX ||
+                sscanf(event_line, "%" TM_STRINGIFY(STAGE_NAME_CHARS) "[a-z_] %llu %c", name,
+                       &offset, &extra) != 2 ||
                 offset > length || (stage_count && offset < offsets[stage_count - 1]))
                 tm_die("invalid_events", "Self-update stage events are invalid.");
             offsets[stage_count] = (size_t)offset;
@@ -84,8 +120,7 @@ static int self_update_json(int argc, char **argv) {
     }
     for (size_t i = 0; i < stage_count; i++) {
         size_t start = offsets[i], end = i + 1 < stage_count ? offsets[i + 1] : length;
-        size_t encoded_len = 4 * ((end - start + 2) / 3) + 1;
-        unsigned char *part = malloc(encoded_len);
+        unsigned char *part = malloc(base64_size(end - start));
         if (!part)
             tm_die("out_of_memory", "Cannot encode a self-update stage.");
         EVP_EncodeBlock(part, (unsigned char *)bytes + start, (int)(end - start));

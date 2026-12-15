@@ -459,6 +459,10 @@ sed 's/"version":"2\.1\.295"/"version":"2.1.294"/' "$signed/registry.json" > "$s
 must_fail invalid_metadata "$TM_CORE" acquire-plan "$signed/compatibility.json" 2.1.294 signed "$signed/registry-294.json" "$signed/manifest.json" "$signed/manifest.json.sig"
 must_fail invalid_version "$TM_CORE" acquire-plan "$signed/compatibility.json" latest signed
 must_fail invalid_arguments "$TM_CORE" acquire-plan "$signed/compatibility.json" 2.1.295 signed "$signed/registry.json"
+# acquire-plan takes 3, 4 or 6 operands; 2, 5 and 7 are refused.
+must_fail invalid_arguments "$TM_CORE" acquire-plan "$signed/compatibility.json" 2.1.295
+must_fail invalid_arguments "$TM_CORE" acquire-plan "$signed/compatibility.json" 2.1.295 signed "$signed/registry.json" "$signed/manifest.json"
+must_fail invalid_arguments "$TM_CORE" acquire-plan "$signed/compatibility.json" 2.1.295 signed "$signed/registry.json" "$signed/manifest.json" "$signed/manifest.json.sig" extra
 must_fail unverified_version "$TM_CORE" acquire-plan "$signed/compatibility.json" 2.1.295 pinned
 pass 'a signature covers one exact version and cannot be skipped by the signed policy'
 

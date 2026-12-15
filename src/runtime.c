@@ -250,17 +250,36 @@ static char native_probe[] =
     "[[ $(\"$ripgrep\" -F -x native-rg-ok \"$work/rg input\") == native-rg-ok ]]\n"
     "printf '%s\\n' namespace_shell:PASS\n";
 
+/* run ROOT PREFIX SELECTOR MODE -- ARGUMENTS...; context and shell-probe stop
+ * after the selector. */
+enum runtime_argument {
+    RUNTIME_ROOT = 1,
+    RUNTIME_PREFIX,
+    RUNTIME_SELECTOR,
+    RUNTIME_MODE,
+    RUNTIME_SEPARATOR,
+    RUNTIME_FORWARDED,
+    RUNTIME_SELECTOR_ONLY = RUNTIME_MODE /* argc of context and shell-probe */
+};
+/* Launch entries beside the forwarded arguments: PRoot and --kill-on-exit, two
+ * per bind mount, the eight-entry shell probe (in place of the executable) and
+ * the closing NULL. */
+enum { BIND_MOUNTS = 7, SHELL_PROBE_ENTRIES = 8 };
+enum { LAUNCH_ENTRIES = 2 + 2 * BIND_MOUNTS + SHELL_PROBE_ENTRIES + 1 };
+
 static int run_runtime(int argc, char **argv, const char *root, const char *prefix) {
     bool shell_probe = strcmp(argv[0], "shell-probe") == 0;
-    if (shell_probe && argc != 4)
+    if (shell_probe && argc != RUNTIME_SELECTOR_ONLY)
         tm_die("usage", "Usage: shell-probe ROOT PREFIX current|RELEASE_ID");
-    if (!shell_probe && (argc < 6 || strcmp(argv[5], "--") != 0 ||
-                         (strcmp(argv[4], "normal") != 0 && strcmp(argv[4], "probe") != 0)))
+    if (!shell_probe &&
+        (argc < RUNTIME_FORWARDED || strcmp(argv[RUNTIME_SEPARATOR], "--") != 0 ||
+         (strcmp(argv[RUNTIME_MODE], "normal") != 0 && strcmp(argv[RUNTIME_MODE], "probe") != 0)))
         tm_die("usage", "Usage: run ROOT PREFIX current|RELEASE_ID normal|probe -- ARGUMENTS");
-    bool probe = shell_probe || strcmp(argv[4], "probe") == 0;
+    bool probe = shell_probe || strcmp(argv[RUNTIME_MODE], "probe") == 0;
     char *pinned = nested_release(root, prefix);
     char *selected = NULL;
-    if (strcmp(argv[3], "current") == 0) {
+    const char *selector = argv[RUNTIME_SELECTOR];
+    if (strcmp(selector, "current") == 0) {
         if (pinned) {
             selected = tm_strdup(pinned);
         } else {
@@ -272,9 +291,9 @@ static int run_runtime(int argc, char **argv, const char *root, const char *pref
             json_object_put(state);
         }
     } else {
-        if (!tm_release_valid(argv[3]))
+        if (!tm_release_valid(selector))
             tm_die("invalid_release", "The selected runtime identifier is invalid.");
-        selected = tm_strdup(argv[3]);
+        selected = tm_strdup(selector);
     }
 
     int lease = tm_store_lease(root, selected, false, false);
@@ -355,7 +374,7 @@ static int run_runtime(int argc, char **argv, const char *root, const char *pref
     snprintf(descriptor_text, sizeof(descriptor_text), "%d", lease);
     set_environment("TM_RELEASE_FD", descriptor_text);
 
-    char **command = tm_alloc(((size_t)argc + 32) * sizeof(char *));
+    char **command = tm_alloc(((size_t)argc + LAUNCH_ENTRIES) * sizeof(char *));
     size_t n = 0;
     if (native) {
         /* The private loader reads TM_PRELOAD and TM_LIBRARY_PATH in place of
@@ -417,24 +436,31 @@ static int run_runtime(int argc, char **argv, const char *root, const char *pref
                                           "/usr/bin/env",
                                           "/tmp",
                                           TM_NAMESPACE_PATH};
-            for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+            _Static_assert(sizeof sources / sizeof sources[0] == BIND_MOUNTS &&
+                               sizeof destinations / sizeof destinations[0] == BIND_MOUNTS,
+                           "LAUNCH_ENTRIES counts every bind mount");
+            for (size_t i = 0; i < BIND_MOUNTS; ++i) {
                 command[n++] = "-b";
                 command[n++] = bind_argument(sources[i], destinations[i]);
             }
         }
     }
     if (shell_probe) {
-        command[n++] = shell;
-        command[n++] = "--noprofile";
-        command[n++] = "--norc";
-        command[n++] = "-c";
-        command[n++] = native ? native_probe : proot_probe;
-        command[n++] = "termux-muscle-namespace-probe";
-        command[n++] = (char *)prefix;
-        command[n++] = ripgrep;
+        char *probe_command[] = {shell,
+                                 "--noprofile",
+                                 "--norc",
+                                 "-c",
+                                 native ? native_probe : proot_probe,
+                                 "termux-muscle-namespace-probe",
+                                 (char *)prefix,
+                                 ripgrep};
+        _Static_assert(sizeof probe_command / sizeof probe_command[0] == SHELL_PROBE_ENTRIES,
+                       "LAUNCH_ENTRIES counts the shell probe");
+        for (size_t i = 0; i < SHELL_PROBE_ENTRIES; ++i)
+            command[n++] = probe_command[i];
     } else {
         command[n++] = binary;
-        for (int i = 6; i < argc; ++i)
+        for (int i = RUNTIME_FORWARDED; i < argc; ++i)
             command[n++] = argv[i];
     }
     command[n] = NULL;
@@ -445,17 +471,17 @@ static int run_runtime(int argc, char **argv, const char *root, const char *pref
 }
 
 int tm_runtime_main(int argc, char **argv) {
-    if (argc < 4)
+    if (argc < RUNTIME_SELECTOR_ONLY)
         tm_die(
             "usage",
             "Usage: context ROOT PREFIX RELEASE_ID, or run ROOT PREFIX SELECTOR MODE -- ARGUMENTS");
-    char *root = tm_store_root(argv[1]);
+    char *root = tm_store_root(argv[RUNTIME_ROOT]);
     bind_path_check(root);
-    char *prefix = canonical_directory(argv[2]);
+    char *prefix = canonical_directory(argv[RUNTIME_PREFIX]);
     if (strcmp(argv[0], "context") == 0) {
-        if (argc != 4)
+        if (argc != RUNTIME_SELECTOR_ONLY)
             tm_die("usage", "Usage: context ROOT PREFIX RELEASE_ID");
-        context_create(root, prefix, argv[3]);
+        context_create(root, prefix, argv[RUNTIME_SELECTOR]);
         free(prefix);
         free(root);
         return 0;

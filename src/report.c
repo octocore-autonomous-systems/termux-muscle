@@ -789,7 +789,10 @@ static json_object *startup_acceptance(const char *self, const char *root, const
                                .work = work,
                                .resolver = getenv("TM_RESOLV_CONF"),
                                .certificate = getenv("SSL_CERT_FILE")};
-    const char *ids[] = {"startup_version", "startup_help", "startup_init"};
+    enum startup_check { STARTUP_VERSION, STARTUP_HELP, STARTUP_INIT, STARTUP_CHECKS };
+    const char *ids[STARTUP_CHECKS] = {[STARTUP_VERSION] = "startup_version",
+                                       [STARTUP_HELP] = "startup_help",
+                                       [STARTUP_INIT] = "startup_init"};
     static char *init_flags[] = {"--init-only",
                                  "--safe-mode",
                                  "--setting-sources",
@@ -805,7 +808,7 @@ static json_object *startup_acceptance(const char *self, const char *root, const
                                  ""};
     enum { INIT_FLAG_COUNT = sizeof init_flags / sizeof init_flags[0] };
     bool passed = true;
-    for (size_t i = 0; i < sizeof ids / sizeof ids[0]; i++) {
+    for (size_t i = 0; i < STARTUP_CHECKS; i++) {
         if (!passed) {
             check(checks, ids[i], "SKIP", "prerequisite_failed");
             continue;
@@ -813,8 +816,8 @@ static json_object *startup_acceptance(const char *self, const char *root, const
         /* The longest command line is --init-only's, plus the NULL. */
         char *args[PROBE_CLIENT_ARGUMENTS + INIT_FLAG_COUNT + 1];
         size_t n = runtime_probe_prefix(args, self, root, prefix, id);
-        if (i < 2) {
-            args[n++] = i == 0 ? "--version" : "--help";
+        if (i != STARTUP_INIT) {
+            args[n++] = i == STARTUP_VERSION ? "--version" : "--help";
         } else {
             for (size_t j = 0; j < INIT_FLAG_COUNT; j++)
                 args[n++] = init_flags[j];
@@ -825,12 +828,12 @@ static json_object *startup_acceptance(const char *self, const char *root, const
             capture(NULL, work, STARTUP_PROBE_MS, STARTUP_OUTPUT, startup_environment, &context);
         passed = probe_ok(&probe);
         const char *detail = passed ? "isolated_initialization_passed" : probe_detail(&probe);
-        if (passed && i == 0) {
+        if (passed && i == STARTUP_VERSION) {
             char expected[128];
             snprintf(expected, sizeof expected, "%s (Claude Code)", version);
             passed = !strcmp(trim(&probe), expected);
             detail = passed ? "isolated_version_passed" : "runtime_version_mismatch";
-        } else if (passed && i == 1) {
+        } else if (passed && i == STARTUP_HELP) {
             passed = strstr(probe.text, "Usage:") && strstr(probe.text, "--model");
             detail = passed ? "isolated_help_passed" : "help_output_unrecognized";
             if (model_flags) {

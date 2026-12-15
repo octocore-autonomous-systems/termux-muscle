@@ -565,6 +565,38 @@ printf 'build 0\ntest 2\ninstallation 3\n' > "$scratch/stage-events"
 stage_json=$("$core" json-get "$scratch/stage-result.json" transcript.stages)
 [[ $stage_json == *'"name":"build"'* && $stage_json == *'"name":"test"'* &&
    $stage_json == *'"name":"installation"'* ]] || fail 'structured JSON stage boundaries'
+# Serializer limits, written out here independently of src/main.c: exactly 11
+# arguments, a transcript of at most 32 MiB (33554432 bytes), at most 7 stage
+# events of names up to 23 characters, and a "manager" stage added in front
+# when the first event does not start at 0.
+serialize() { "$core" self-update-json "$bootstrap_version" "$next_version" false installed 0 - - "$@"; }
+if serialize "$scratch/binary-transcript" true > /dev/null 2>&1; then fail 'ten serializer arguments accepted'; fi
+if serialize "$scratch/binary-transcript" true - extra > /dev/null 2>&1; then fail 'twelve serializer arguments accepted'; fi
+truncate -s 33554432 "$scratch/cap-transcript"
+serialize "$scratch/cap-transcript" true - > "$scratch/cap-result.json" || fail '32 MiB transcript refused'
+[[ $(stat -c %s "$scratch/cap-result.json") -gt 44739242 ]] || fail '32 MiB transcript was not encoded whole'
+rm -f -- "$scratch/cap-result.json"
+truncate -s 33554433 "$scratch/cap-transcript"
+if serialize "$scratch/cap-transcript" true - > /dev/null 2> "$scratch/cap-error"; then fail 'oversized transcript accepted'; fi
+grep -q 'log_too_large' "$scratch/cap-error" || fail 'oversized transcript refused for another reason'
+rm -f -- "$scratch/cap-transcript"
+printf 'abcdefghij' > "$scratch/stage-transcript"
+printf '%s\n' 'a 1' 'b 2' 'c 3' 'd 4' 'e 5' 'f 6' 'abcdefghijklmnopqrstuvw 7' > "$scratch/seven-events"
+serialize "$scratch/stage-transcript" true "$scratch/seven-events" > "$scratch/seven.json" || fail 'seven stage events refused'
+[[ $("$core" json-get "$scratch/seven.json" transcript.stages) == '[{"name":"manager","output_base64":"YQ=="},{"name":"a","output_base64":"Yg=="},{"name":"b","output_base64":"Yw=="},{"name":"c","output_base64":"ZA=="},{"name":"d","output_base64":"ZQ=="},{"name":"e","output_base64":"Zg=="},{"name":"f","output_base64":"Zw=="},{"name":"abcdefghijklmnopqrstuvw","output_base64":"aGlq"}]' ]] ||
+    fail 'seven events and the implicit manager stage'
+printf '%s\n' 'first 0' 'second 4' > "$scratch/zero-events"
+serialize "$scratch/stage-transcript" true "$scratch/zero-events" > "$scratch/zero.json" || fail 'events from offset 0 refused'
+[[ $("$core" json-get "$scratch/zero.json" transcript.stages) == '[{"name":"first","output_base64":"YWJjZA=="},{"name":"second","output_base64":"ZWZnaGlq"}]' ]] ||
+    fail 'a first event at 0 gained a manager stage'
+for events in $'a 0\nb 1\nc 2\nd 3\ne 4\nf 5\ng 6\nh 7' 'abcdefghijklmnopqrstuvwx 1' 'Upper 1' 'digit9 1' 'name' 'name 11' $'b 5\na 4' 'name 1 extra'; do
+    printf '%s\n' "$events" > "$scratch/bad-events"
+    if serialize "$scratch/stage-transcript" true "$scratch/bad-events" > /dev/null 2> "$scratch/bad-events.err"; then
+        fail "invalid stage events accepted: $events"
+    fi
+    grep -q 'invalid_events' "$scratch/bad-events.err" || fail "stage events refused for another reason: $events"
+done
+pass 'self-update serializer: 11 arguments, 32 MiB transcripts, 7 events of up to 23 characters and the implicit manager stage'
 expect_status 2 env PATH="$scratch/mocks:$PATH" bash "$scratch/hook.sh" self_update --json --version "$bootstrap_version"
 assert_update_json already_current 2
 [[ $("$core" json-get "$scratch/hook-output" target_version) == "$bootstrap_version" ]] || fail 'equal JSON target'

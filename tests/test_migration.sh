@@ -174,6 +174,21 @@ absent plugin_home_paths_require_review
 rm -r "$config/plugins"
 printf 'PASS migration: 32 levels of settings and plugin metadata parse and 33 do not\n'
 
+# The last entry of each fixed table is read: the marketplace file alone, the
+# LD_LIBRARY_PATH key alone and settings.local.json alone.
+mkdir -p "$config/plugins" "$project/.claude"
+printf '%s\n' '{"m":{"installLocation":"/home/private-marker/marketplace"}}' > "$config/plugins/known_marketplaces.json"
+check
+has plugin_home_paths_require_review
+rm -r "$config/plugins"
+printf '%s\n' '{"env":{"LD_LIBRARY_PATH":"private-secret-marker"}}' > "$project/.claude/settings.local.json"
+check
+has settings_loader_override_found
+rm -r "$project/.claude"
+check
+absent settings_loader_override_found
+printf 'PASS migration: the last plugin file, loader key and settings file are each inspected\n'
+
 # PATH is inspected up to 64 KiB (65536 bytes).
 long=$prefix/bin:/$(head -c $((65536 - ${#prefix} - 6)) /dev/zero | tr '\0' x)
 [[ ${#long} == 65536 ]]

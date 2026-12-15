@@ -218,7 +218,9 @@ json_object *tm_native_install(const char *release, const char *expected_loader)
     json_object *native = json_object_new_object();
     const char *keys[] = {"binary_sha256", "loader_sha256", "resolver_sha256"},
                *paths[] = {binary, loader, resolver};
-    for (int i = 0; i < 3; i++) {
+    _Static_assert(sizeof keys / sizeof keys[0] == sizeof paths / sizeof paths[0],
+                   "each native digest has a key");
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
         char digest[TM_SHA256_TEXT_BYTES];
         tm_sha256(paths[i], digest);
         json_object_object_add(native, keys[i], json_object_new_string(digest));
