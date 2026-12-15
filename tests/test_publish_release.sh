@@ -11,10 +11,14 @@ cp "$repo/scripts/publish_release.sh" "$fixture/scripts/publish_release.sh"
 cp "$repo/docs/releases/0.1.0.md" "$fixture/docs/releases/0.1.0.md"
 printf '0.1.0\n' > "$fixture/VERSION"
 export TM_PUBLICATION_TRACE=$scratch/trace TM_PUBLICATION_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+# The mocks' statuses: 89, 91, 93 and 95 mean publish_release.sh made a
+# request it never should; 90, 92 and 94 simulate a failed build, a failed API
+# call and an existing release, which it must report.
 cat > "$fixture/scripts/build_release.sh" <<'SH'
 set -euo pipefail
-[[ $1 == --output && $3 == --release && $# == 3 ]] || exit 89
-[[ ${TM_PUBLICATION_CASE:-} != build_failure ]] || exit 90
+bad_arguments=89 simulated_build_failure=90
+[[ $1 == --output && $3 == --release && $# == 3 ]] || exit "$bad_arguments"
+[[ ${TM_PUBLICATION_CASE:-} != build_failure ]] || exit "$simulated_build_failure"
 mkdir -p -- "$2"
 printf 'built\n' > "$TM_PUBLICATION_TRACE/built"
 printf 'source-only fixture\n' > "$2/termux-muscle-0.1.0.tar.gz"
@@ -27,6 +31,7 @@ SH
 printf '#!%s\n' "$(command -v bash)" > "$scratch/bin/git"
 cat >> "$scratch/bin/git" <<'SH'
 set -euo pipefail
+unexpected_request=91
 other=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 case $1 in
     rev-parse)
@@ -40,18 +45,19 @@ case $1 in
         if [[ ${TM_PUBLICATION_CASE:-} == wrong_remote || ( ${TM_PUBLICATION_CASE:-} == moved_remote && $(wc -l < "$TM_PUBLICATION_TRACE/remote") == 2 ) ]]; then sha=$other; fi
         if [[ ${TM_PUBLICATION_CASE:-} == lightweight ]]; then printf '%s\trefs/tags/v0.1.0\n' "$sha";
         else printf '%s\trefs/tags/v0.1.0\n%s\trefs/tags/v0.1.0^{}\n' "$other" "$sha"; fi ;;
-    *) printf 'Unexpected fake git request\n' >&2; exit 91 ;;
+    *) printf 'Unexpected fake git request\n' >&2; exit "$unexpected_request" ;;
 esac
 SH
 printf '#!%s\n' "$(command -v bash)" > "$scratch/bin/gh"
 cat >> "$scratch/bin/gh" <<'SH'
 set -euo pipefail
+simulated_api_failure=92 unexpected_endpoint=93 simulated_existing_release=94 unexpected_request=95
 other=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 if [[ $1 == api ]]; then
-    [[ ${TM_PUBLICATION_CASE:-} != api_failure ]] || exit 92
+    [[ ${TM_PUBLICATION_CASE:-} != api_failure ]] || exit "$simulated_api_failure"
     endpoint=''
     for argument; do [[ $argument != repos/* ]] || endpoint=$argument; done
-    [[ $endpoint == repos/octocore-autonomous-systems/termux-muscle/actions/runs/123/attempts/1* ]] || exit 93
+    [[ $endpoint == repos/octocore-autonomous-systems/termux-muscle/actions/runs/123/attempts/1* ]] || exit "$unexpected_endpoint"
     if [[ $endpoint == */jobs\?* ]]; then
         [[ ${TM_PUBLICATION_CASE:-} != missing_both ]] || exit 0
         for compiler in gcc clang; do
@@ -74,16 +80,28 @@ if [[ $1 == api ]]; then
     fi
 elif [[ $1 == release && $2 == create ]]; then
     printf '%s\0' "$@" > "$TM_PUBLICATION_TRACE/create.args"
-    [[ ${TM_PUBLICATION_CASE:-} != existing_release ]] || exit 94
+    [[ ${TM_PUBLICATION_CASE:-} != existing_release ]] || exit "$simulated_existing_release"
     while (($#)); do
         if [[ $1 == --notes-file ]]; then cp -- "$2" "$TM_PUBLICATION_TRACE/public-notes.md"; shift 2; else shift; fi
     done
     printf 'mock publication only\n'
 else
-    printf 'Unexpected fake gh request\n' >&2; exit 95
+    printf 'Unexpected fake gh request\n' >&2; exit "$unexpected_request"
 fi
 SH
 chmod 700 "$scratch/bin/git" "$scratch/bin/gh"
+# The mocks' contract, written out here.
+mock_status() { local status=0; "$@" > /dev/null 2>&1 || status=$?; printf '%s' "$status"; }
+[[ $(mock_status bash "$fixture/scripts/build_release.sh" --output x --draft) == 89 ]] || { printf 'build mock usage\n' >&2; exit 1; }
+[[ $(mock_status env TM_PUBLICATION_CASE=build_failure bash "$fixture/scripts/build_release.sh" --output x --release) == 90 ]] ||
+    { printf 'build mock failure\n' >&2; exit 1; }
+[[ $(mock_status "$scratch/bin/git" fetch) == 91 ]] || { printf 'git mock request\n' >&2; exit 1; }
+[[ $(mock_status env TM_PUBLICATION_CASE=api_failure "$scratch/bin/gh" api x) == 92 ]] || { printf 'gh mock API failure\n' >&2; exit 1; }
+[[ $(mock_status "$scratch/bin/gh" api repos/elsewhere) == 93 ]] || { printf 'gh mock endpoint\n' >&2; exit 1; }
+[[ $(mock_status env TM_PUBLICATION_CASE=existing_release "$scratch/bin/gh" release create v0.1.0) == 94 ]] ||
+    { printf 'gh mock existing release\n' >&2; exit 1; }
+[[ $(mock_status "$scratch/bin/gh" pr list) == 95 ]] || { printf 'gh mock request\n' >&2; exit 1; }
+rm -f -- "$scratch/trace/create.args"
 count=0
 pass() { printf 'PASS publication gate: %s\n' "$1"; count=$((count + 1)); }
 fail() { cat "$scratch/error" >&2; printf 'FAIL publication gate: %s\n' "$1" >&2; exit 1; }
@@ -185,7 +203,7 @@ case $1 in
         else printf 'Role     Claude Code  Backend  Verified by\nCurrent  2.1.270      native   signature\n'; fi ;;
     doctor) for ((check = 1; check <= ${TM_LIVE_PASSES:-7}; check++)); do printf '{"check":%s,"status":"PASS"}\n' "$check"; done
         [[ -z ${TM_LIVE_FAILS:-} ]] || printf '{"check":8,"status":"FAIL"}\n' ;;
-    *) exit 96 ;;
+    *) exit 96 ;; # an unexpected manager request
 esac
 SH
 printf '#!%s\nprintf "2.1.270 (Claude Code)\\n"\n' "$(command -v bash)" > "$live/bin/claude"

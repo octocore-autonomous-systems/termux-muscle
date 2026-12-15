@@ -28,10 +28,32 @@ static void evidence(const char *events, int code, const char *status, const cha
     "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-fable-5-1\",\"content\":[{\"text\":\"PRIVATE_SECRET\"}]},\"session_id\":\"PRIVATE_SECRET\"}\n"
 #define RESULT                                                                                     \
     "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"modelUsage\":{\"claude-fable-5-1\":{}},\"result\":\"PRIVATE_SECRET\"}\n"
+/* Child budgets in milliseconds. A supervised child may run for 5 s, and a
+ * status case for 1 s. The test waits up to 2 s for a descendant to appear
+ * and then to be reaped, checking each millisecond. A child's output is read
+ * up to 4096 bytes. */
+enum {
+    SUPERVISED_RUN_MS = 5000,
+    STATUS_RUN_MS = 1000,
+    WAIT_MS = 2000,
+    PROBE_RUN_MS = 2000,
+    OUTPUT_CAP = 4096,
+};
+static const struct timespec poll_interval = {.tv_nsec = 1000000};
+/* A model result lists one model, then count - 1 extra entries
+ * ",\"claude-fixture-N\":{}", each within MODEL_ENTRY_BYTES for any unsigned N.
+ * Every write is checked against the allocation. The status cases print
+ * nothing, so OUTPUT_CAP is only a ceiling; the cap itself is tested with its
+ * own sizes. */
+static const char model_result_head[] =
+    "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
+    "\"modelUsage\":{\"claude-fable-5-1\":{}",
+                  model_result_tail[] = "}}\n";
+#define MODEL_ENTRY_BYTES (sizeof ",\"claude-fixture-\":{}" - 1 + 3 * sizeof(unsigned))
 static void save_pid(const char *path, pid_t pid) {
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     assert(fd >= 0);
-    char text[32];
+    char text[3 * sizeof(long) + sizeof "\n"]; /* any decimal long and a newline */
     int length = snprintf(text, sizeof text, "%ld\n", (long)pid);
     tm_write_all(fd, text, (size_t)length);
     close(fd);
@@ -43,12 +65,12 @@ static void interruption(const char *self, const char *path, int signum) {
     if (!supervisor) {
         char *args[] = {(char *)self, signum == SIGKILL ? "child-sleep" : "child-grandchild",
                         (char *)path, NULL};
-        probe_result result = capture(args, NULL, 5000, 4096, NULL, NULL);
+        probe_result result = capture(args, NULL, SUPERVISED_RUN_MS, OUTPUT_CAP, NULL, NULL);
         free(result.text);
         _exit(0);
     }
     pid_t descendant = 0;
-    long long deadline = milliseconds() + 2000;
+    long long deadline = milliseconds() + WAIT_MS;
     while (!descendant && milliseconds() < deadline) {
         FILE *file = fopen(path, "r");
         long pid = 0;
@@ -57,8 +79,7 @@ static void interruption(const char *self, const char *path, int signum) {
                 descendant = (pid_t)pid;
             fclose(file);
         }
-        struct timespec pause = {.tv_nsec = 1000000};
-        nanosleep(&pause, NULL);
+        nanosleep(&poll_interval, NULL);
     }
     assert(descendant > 0);
     assert(!kill(supervisor, signum));
@@ -67,7 +88,7 @@ static void interruption(const char *self, const char *path, int signum) {
     if (signum != SIGKILL)
         assert(WIFEXITED(status) && WEXITSTATUS(status) == 128 + signum);
     bool gone = false;
-    deadline = milliseconds() + 2000;
+    deadline = milliseconds() + WAIT_MS;
     while (milliseconds() < deadline) {
         pid_t got = waitpid(descendant, &status, WNOHANG);
         if (got == descendant) {
@@ -76,20 +97,27 @@ static void interruption(const char *self, const char *path, int signum) {
             break;
         }
         assert(got >= 0 || errno == EINTR);
-        struct timespec pause = {.tv_nsec = 1000000};
-        nanosleep(&pause, NULL);
+        nanosleep(&poll_interval, NULL);
     }
     assert(gone);
     unlink(path);
 }
 /* Model evidence naming COUNT distinct model IDs, the requested one first. */
 static json_object *model_set_result(unsigned count) {
-    char *events = tm_alloc(64U * count + 256);
-    strcpy(events, "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
-                   "\"modelUsage\":{\"claude-fable-5-1\":{}");
-    for (unsigned i = 1; i < count; i++)
-        sprintf(events + strlen(events), ",\"claude-fixture-%u\":{}", i);
-    strcat(events, "}}\n");
+    size_t size = sizeof model_result_head - 1 + (count - 1) * MODEL_ENTRY_BYTES +
+                  sizeof model_result_tail,
+           used;
+    char *events = tm_alloc(size);
+    int written;
+    memcpy(events, model_result_head, sizeof model_result_head);
+    for (unsigned i = 1; i < count; i++) {
+        used = strlen(events);
+        written = snprintf(events + used, size - used, ",\"claude-fixture-%u\":{}", i);
+        assert(written > 0 && (size_t)written < size - used);
+    }
+    used = strlen(events);
+    written = snprintf(events + used, size - used, "%s", model_result_tail);
+    assert(written > 0 && (size_t)written < size - used);
     probe_result probe = {.text = events, .size = strlen(events)};
     json_object *result = model_result("claude-fable-5-1", &probe);
     free(events);
@@ -108,14 +136,14 @@ static int probe_arguments(const char *self, unsigned count, char *output, size_
         close(pipes[0]);
         char **args = tm_alloc((count + 1) * sizeof *args);
         for (unsigned i = 0; i < count; i++) {
-            char word[32];
+            char word[sizeof "argument-" + 3 * sizeof(unsigned)];
             snprintf(word, sizeof word, "argument-%u", i + 1);
             args[i] = tm_strdup(word);
         }
         int null = open("/dev/null", O_WRONLY);
         assert(null >= 0 && dup2(null, STDERR_FILENO) >= 0);
         probe_result result =
-            runtime_probe(self, "argument-count", "prefix", "id", NULL, args, 2000);
+            runtime_probe(self, "argument-count", "prefix", "id", NULL, args, PROBE_RUN_MS);
         assert(probe_ok(&result));
         tm_write_all(pipes[1], result.text, result.size);
         _exit(0);
@@ -132,16 +160,16 @@ static void status_and_budget_tests(const char *self) {
     /* Statuses are written out here, independently of report.c's names. */
     assert(probe_code(W_EXITCODE(125, 0)) == 125);
     char *missing[] = {"/nonexistent/termux-muscle-probe", NULL};
-    probe_result result = capture(missing, NULL, 1000, 4096, NULL, NULL);
+    probe_result result = capture(missing, NULL, STATUS_RUN_MS, OUTPUT_CAP, NULL, NULL);
     assert(result.code == 127 && !probe_ok(&result) &&
            !strcmp(probe_detail(&result), "probe_failed"));
     free(result.text);
     char *args[] = {(char *)self, "child-ok", NULL};
-    result = capture(args, "/nonexistent/termux-muscle-cwd", 1000, 4096, NULL, NULL);
+    result = capture(args, "/nonexistent/termux-muscle-cwd", STATUS_RUN_MS, OUTPUT_CAP, NULL, NULL);
     assert(result.code == 125 && !result.size);
     free(result.text);
     args[1] = "child-signal";
-    result = capture(args, NULL, 1000, 4096, NULL, NULL);
+    result = capture(args, NULL, STATUS_RUN_MS, OUTPUT_CAP, NULL, NULL);
     assert(result.code == 128 + SIGUSR1 && !result.timeout);
     free(result.text);
     /* Output exactly at the cap is kept; one byte more is an overflow. */
@@ -181,12 +209,12 @@ static void status_and_budget_tests(const char *self) {
 /* The fixture's own child results, written out independently of its names. */
 static void fixture_status_tests(const char *self) {
     char *unknown[] = {(char *)self, "unknown-mode", NULL};
-    probe_result result = capture(unknown, NULL, 1000, 4096, NULL, NULL);
+    probe_result result = capture(unknown, NULL, STATUS_RUN_MS, OUTPUT_CAP, NULL, NULL);
     assert(result.code == 2);
     free(result.text);
     char *missing[] = {(char *)self, "exec-reset-signals", "/nonexistent/termux-muscle-command",
                        NULL};
-    result = capture(missing, NULL, 1000, 4096, NULL, NULL);
+    result = capture(missing, NULL, STATUS_RUN_MS, OUTPUT_CAP, NULL, NULL);
     assert(result.code == 127);
     free(result.text);
 }

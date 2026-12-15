@@ -10,6 +10,7 @@ prefix="$scratch/prefix"
 project="$scratch/private-project-marker/nested"
 config="$scratch/private-config-marker"
 mkdir -p "$root/bin" "$prefix/bin" "$project" "$config/plugins" "$scratch/home"
+# Migration only inspects Claude Code; this stand-in fails if it is ever run.
 printf '#!/bin/sh\nexit 91\n' > "$root/bin/claude"
 chmod 700 "$root/bin/claude"
 ln -s "$root/bin/claude" "$prefix/bin/claude"

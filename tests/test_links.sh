@@ -15,8 +15,10 @@ cat > "$scratch/fixture.c" <<'C'
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
+/* Scratch paths below are PATH_MAX bytes, a path's capacity. */
 /* The editor's own statuses, one per setup step, so a broken fixture names the
  * step that failed. Any of them stops the test under set -e; the checks after
  * compilation write the numbers out. 64 is a usage error, as in sysexits. */
@@ -43,12 +45,12 @@ static json_object *field(json_object *j, const char *key) {
 }
 int main(int argc, char **argv) {
     if (argc != ARGUMENT_COUNT) return BAD_USAGE;
-    char index_path[4096], pending_path[4096];
+    char index_path[PATH_MAX], pending_path[PATH_MAX];
     snprintf(index_path, sizeof index_path, "%s/links.json", argv[ROOT]);
     snprintf(pending_path, sizeof pending_path, "%s/links-pending.json", argv[ROOT]);
     if (!strcmp(argv[OPERATION], "stage")) {
         json_object *operation = json_object_from_file(pending_path);
-        char staged[4096], *parent = strdup(argv[COMMAND]);
+        char staged[PATH_MAX], *parent = strdup(argv[COMMAND]);
         char *slash = strrchr(parent, '/'); if (!slash) return STAGE_NO_PARENT; *slash = 0;
         const char *name = getenv("TM_TEST_STAGED_NAME");
         if (!name) name = ".tm-link-0123456789abcdef01234567.tmp";
@@ -101,7 +103,7 @@ int main(int argc, char **argv) {
     json_object_object_add(operation, "before", json_object_get(restore ? link : field(entry, "original")));
     json_object_object_add(operation, "after", json_object_get(restore ? field(entry, "original") : link));
     if (update) {
-        char old_path[4096];
+        char old_path[PATH_MAX];
         snprintf(old_path, sizeof old_path, "%s/test-old-links.json", argv[ROOT]);
         json_object *old_index = json_object_from_file(old_path);
         json_object *old_entry = field(field(old_index, "entries"), argv[COMMAND]);

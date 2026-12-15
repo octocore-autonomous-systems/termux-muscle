@@ -53,7 +53,9 @@ pass 'foreign installation and lock bytes are preserved before mutation'
 
 "$core" with-lock "$root" existing -- bash -c 'printf ready > "$1"; exec sleep 30' _ "$scratch/ready" &
 holder=$!
-for ((i=0; i<100; i++)); do [[ -f $scratch/ready ]] && break; sleep .01; done
+# Wait up to 1 s (100 checks, 10 ms apart) for the lock holder.
+holder_checks=100 holder_interval=0.01
+for ((i = 0; i < holder_checks; i++)); do [[ -f $scratch/ready ]] && break; sleep "$holder_interval"; done
 [[ -f $scratch/ready ]] || fail 'lock holder did not start'
 rejects busy "$core" with-lock "$root" existing -- true
 kill -KILL "$holder"; wait "$holder" 2>/dev/null || :; holder=

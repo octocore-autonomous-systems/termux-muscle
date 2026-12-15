@@ -55,7 +55,9 @@ new_case() {
 tooling() { "$core" with-lock "$root" existing -- "$core" tooling "$root" "$@"; }
 publish() { tooling publish "$stage" 0.1.0 "$prefix"; }
 wait_holder() {
-    for ((i=0; i<150; i++)); do [[ -f $scratch/ready ]] && return; sleep .01; done
+    # Up to 1.5 s: 150 checks, 10 ms apart.
+    local holder_checks=150 holder_interval=0.01
+    for ((i = 0; i < holder_checks; i++)); do [[ -f $scratch/ready ]] && return; sleep "$holder_interval"; done
     fail 'lease holder did not start'
 }
 stop_holder() { kill "$holder"; wait "$holder" 2>/dev/null || :; holder=''; rm -f -- "$scratch/ready"; }
@@ -286,7 +288,10 @@ SH
 printf '#!%s\n' "$(command -v bash)" > "$scratch/mocks/curl"
 cat >> "$scratch/mocks/curl" <<'SH'
 set -euo pipefail
-[[ $1 == -q ]] || exit 82
+# 82 and 83 mean self-update asked for something it never should; 22 and 63
+# are curl's own (HTTP error, larger than --max-filesize).
+unread_config=82 unknown_url=83
+[[ $1 == -q ]] || exit "$unread_config"
 printf 'called\n' >> "$TM_TEST_REMOTE/calls"
 printf '%s\n' "$*" >> "$TM_TEST_REMOTE/curl-args"
 maximum=''
@@ -304,7 +309,7 @@ case $url in
         fi ;;
     */SHA256SUMS) cp "$TM_TEST_REMOTE/SHA256SUMS" "$output" ;;
     */install.sh) cp "$TM_TEST_REMOTE/install.sh" "$output" ;;
-    *) exit 83 ;;
+    *) exit "$unknown_url" ;;
 esac
 # Like curl, refuse a body larger than --max-filesize (exit 63).
 if [[ -n $maximum ]] && (($(wc -c < "$output") > maximum)); then rm -f -- "$output"; exit 63; fi
@@ -312,8 +317,9 @@ SH
 printf '#!%s\n' "$(command -v bash)" > "$scratch/mocks/makewhatis"
 cat >> "$scratch/mocks/makewhatis" <<'SH'
 set -euo pipefail
+unexpected_arguments=84
 [[ $# == 3 && ( $1 == -d || $1 == -u ) && $2 == "$TM_PREFIX/share/man" &&
-   $3 == man1/termux-muscle.1 && -f $2/$3 && ! -L $2/$3 ]] || exit 84
+   $3 == man1/termux-muscle.1 && -f $2/$3 && ! -L $2/$3 ]] || exit "$unexpected_arguments"
 printf '%s\n' "$1" >> "$TM_TEST_REMOTE/index-calls"
 [[ ${TM_TEST_INDEX_FAIL:-0} != 1 ]]
 SH
@@ -325,6 +331,20 @@ SH
     printf 'exec %q "$@"\n' "$(command -v timeout)"
 } > "$scratch/mocks/timeout"
 chmod 700 "$scratch/mocks/"*
+# The mocks' contract, written out here.
+mkdir -p "$scratch/mock-contract/share/man/man1"
+: > "$scratch/mock-contract/share/man/man1/termux-muscle.1"
+mock_status() { local status=0; TM_TEST_REMOTE=$scratch/mock-contract TM_PREFIX=$scratch/mock-contract "$@" > /dev/null 2>&1 || status=$?; printf '%s' "$status"; }
+[[ $(mock_status "$scratch/mocks/curl" --output x https://example.invalid/) == 82 ]] || fail 'curl mock without -q'
+[[ $(mock_status "$scratch/mocks/curl" -q --output "$scratch/mock-contract/out" https://example.invalid/) == 83 ]] ||
+    fail 'curl mock with an unknown URL'
+[[ $(TM_TEST_CURL_FAIL=1 mock_status "$scratch/mocks/curl" -q --output "$scratch/mock-contract/out" https://example.invalid/) == 22 ]] ||
+    fail 'curl mock HTTP failure'
+[[ $(mock_status "$scratch/mocks/makewhatis" -d "$scratch/mock-contract/share/man") == 84 ]] || fail 'makewhatis mock arguments'
+[[ $(mock_status "$scratch/mocks/makewhatis" -d "$scratch/mock-contract/share/man" man1/termux-muscle.1) == 0 ]] ||
+    fail 'makewhatis mock refused an expected call'
+rm -rf -- "$scratch/mock-contract"
+pass 'mocks: unexpected requests and simulated failures have their own statuses'
 cat > "$scratch/hook.sh" <<'SH'
 set -euo pipefail
 tm_error() { printf 'termux-muscle: %s: %s\n' "$1" "$2" >&2; exit 1; }

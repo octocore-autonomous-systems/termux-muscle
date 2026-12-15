@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
+# Background supervisors and lease releases are awaited up to 5 s: 100
+# checks, 50 ms apart.
+wait_checks=100 wait_interval=0.05
 
 # This private fixture operation runs under the helper's inherited mutation lock.
 if [[ ${1:-} == --fixture ]]; then
@@ -347,9 +350,9 @@ pass 'runtime probe statuses, operand layouts, argument forwarding and nested la
     "$core" "$native_root" "$native_prefix" "$scratch/probe" "$scratch/loader" "$resolver_object" > /dev/null
 "$scratch/probe" --supervise "$core" "$native_root" "$native_prefix" "$native_id" "$scratch/native ready" "$scratch/native child" &
 live_supervisor=$!
-for ((attempt=0; attempt<100; attempt++)); do
+for ((attempt = 0; attempt < wait_checks; attempt++)); do
     [[ -s "$scratch/native ready" && -s "$scratch/native child" ]] && break
-    sleep 0.05
+    sleep "$wait_interval"
 done
 [[ -s "$scratch/native ready" && -s "$scratch/native child" ]] || fail 'native lease subprocess did not initialize'
 read -r live_group < "$scratch/native child"
@@ -360,10 +363,10 @@ live_supervisor=
 [[ -d "$native_release" ]] || fail 'cleanup removed a native release that a session was running'
 kill -KILL -- "-$live_group"
 live_group=
-for ((attempt=0; attempt<100; attempt++)); do
+for ((attempt = 0; attempt < wait_checks; attempt++)); do
     "$core" with-lock "$native_root" existing -- "$core" state "$native_root" cleanup 2 > "$scratch/native lease released"
     [[ ! -d "$native_release" ]] && break
-    sleep 0.05
+    sleep "$wait_interval"
 done
 [[ ! -d "$native_release" ]] || fail 'an ended native session kept blocking cleanup'
 pass 'a running native session keeps its release through cleanup and frees it on exit'
@@ -432,9 +435,9 @@ if [[ ${TM_RUNTIME_HOST_PROBES:-0} == 1 ]]; then
         "$core" "$host_root" "$host_prefix" "$scratch/probe" "$scratch/loader")
     "$scratch/probe" --supervise "$core" "$host_root" "$host_prefix" "$first" "$scratch/lease ready" "$scratch/lease child" &
     live_supervisor=$!
-    for ((attempt=0; attempt<100; attempt++)); do
+    for ((attempt = 0; attempt < wait_checks; attempt++)); do
         [[ -s "$scratch/lease ready" && -s "$scratch/lease child" ]] && break
-        sleep 0.05
+        sleep "$wait_interval"
     done
     [[ -s "$scratch/lease ready" && -s "$scratch/lease child" ]] || fail 'lease subprocess did not initialize'
     read -r live_group < "$scratch/lease child"
@@ -445,10 +448,10 @@ if [[ ${TM_RUNTIME_HOST_PROBES:-0} == 1 ]]; then
     [[ -d "$host_root/releases/$first" ]] || fail 'supervisor death released a still-running PRoot lease'
     kill -KILL -- "-$live_group"
     live_group=
-    for ((attempt=0; attempt<100; attempt++)); do
+    for ((attempt = 0; attempt < wait_checks; attempt++)); do
         "$core" with-lock "$host_root" existing -- "$core" state "$host_root" cleanup 2 > "$scratch/lease released"
         [[ ! -d "$host_root/releases/$first" ]] && break
-        sleep 0.05
+        sleep "$wait_interval"
     done
     [[ ! -d "$host_root/releases/$first" ]] || fail 'dead PRoot lease blocked later cleanup'
     pass 'REAL PRoot retains a live release after supervisor SIGKILL and releases it on exit'

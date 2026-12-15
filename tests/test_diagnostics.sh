@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
+probe_start_checks=200 probe_start_interval=0.01
 ulimit -c 0
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 repository=$PWD
@@ -62,9 +63,10 @@ for signal in HUP INT TERM; do
         -c 'source "$TM_SOURCE/lib/diagnostics.sh"; tm_diagnostics doctor --output "$1"' \
         bash "$directory/report.json" >"$directory/stdout" 2>"$directory/stderr" &
     controller=$!
-    for ((attempt=0; attempt<200; attempt++)); do
+    # Wait up to 2 s (200 checks, 10 ms apart) for the hung probe to start.
+    for ((attempt = 0; attempt < probe_start_checks; attempt++)); do
         [[ -s $directory/probe.pid ]] && break
-        sleep 0.01
+        sleep "$probe_start_interval"
     done
     read -r probe_pid wrapper_pid <"$directory/probe.pid"
     kill -s "$signal" "$wrapper_pid"
