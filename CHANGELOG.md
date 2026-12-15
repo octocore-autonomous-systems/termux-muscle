@@ -1,5 +1,16 @@
 # Changes
 
+## 0.24.3
+
+- Fix `termux-muscle self-update` to 0.24.2, which failed in its local test stage. A transcript test wrote a file larger than the 64 MiB limit self-update applies while testing; it now counts that output through a pipe.
+- Run the test suite under the same 64 MiB file-size limit in `make check` and CI, so tests run under the same conditions as a self-update.
+- Keep the Claude Code pin at 2.1.347. The musl pin, outputs, formats and runtime behavior are unchanged.
+
+On 2026-12-15, all 15 test programs passed on clean commit `11184d7`.
+Isolated lifecycle checks, the native authenticated Opus 5.5 Bash fixture
+and PRoot startup passed on the Galaxy S26 Ultra. See the
+[device report](compatibility/galaxy-s26-ultra-0.24.3-20261215.md) for scope and skips.
+
 ## 0.24.2
 
 - Name the limits, layouts and statuses that the C source repeated as bare numbers: ELF, archive, digest, metadata, transcript, transfer, storage, release-gate and command-layout limits, child and probe statuses, standard descriptors and probe budgets. Each changed threshold is tested on both sides.
