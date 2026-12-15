@@ -1,0 +1,82 @@
+name: Release sources
+
+# Once a day, check that every download the latest published release pins (the
+# Claude Code package from npm and the Alpine archive musl comes from) is still
+# served with its recorded digest. A phone that has them cached never downloads
+# them again, so nothing else notices when a source disappears. See
+# docs/releasing.md, "Daily release source check".
+#
+# A failure fails this run, so GitHub emails its failure, and opens one issue
+# labelled release-source-outage, kept until a run passes again, which closes it.
+# It only reads: no release, pin or installation changes, no model request, and
+# no secret beyond the repository's own token.
+
+on:
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+    inputs:
+      musl_url:
+        description: 'Test the alert: check this musl address instead (keeps the pinned digest)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: release-sources
+  cancel-in-progress: false
+
+jobs:
+  sources:
+    name: Pinned downloads
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      LABEL: release-source-outage
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the latest release's manifest
+        run: |
+          tag=$(gh release view --json tagName --jq .tagName)
+          gh release download "$tag" --pattern compatibility.json --dir "$RUNNER_TEMP"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_ENV"
+      - name: Check each pinned download
+        env:
+          MUSL_URL: ${{ inputs.musl_url }}
+        run: |
+          python3 -B scripts/check_release_sources.py "$RUNNER_TEMP/compatibility.json" \
+            ${MUSL_URL:+--musl-url "$MUSL_URL"} --report "$RUNNER_TEMP/report.md"
+      - name: Open or keep the outage issue
+        # The run has already failed; this step only makes sure one issue is open.
+        if: failure()
+        run: |
+          [ -s "$RUNNER_TEMP/report.md" ] || printf 'The check did not complete; see the run log.\n' > "$RUNNER_TEMP/report.md"
+          open=$(gh issue list --label "$LABEL" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            echo "Issue #$open is already open for this outage."
+            exit 0
+          fi
+          gh label create "$LABEL" --color B60205 --description 'A pinned download of the latest release fails' --force
+          {
+            printf 'The daily check of %s found a pinned download missing or changed.\n\n' "${tag:-the latest release}"
+            cat "$RUNNER_TEMP/report.md"
+            printf '\nRun: %s\n\n' "$RUN_URL"
+            printf 'What this means and how to respond: docs/releasing.md, "Daily release source check". '
+            printf 'This issue closes itself when a later run passes.\n'
+          } > "$RUNNER_TEMP/issue.md"
+          gh issue create --title "A pinned download of ${tag:-the latest release} is failing" --label "$LABEL" --body-file "$RUNNER_TEMP/issue.md"
+      - name: Close the outage issue
+        if: success()
+        run: |
+          for number in $(gh issue list --label "$LABEL" --state open --json number --jq '.[].number'); do
+            gh issue close "$number" --comment "Every pinned download of $tag matches again: $RUN_URL"
+          done

@@ -74,11 +74,27 @@ Use this automated publication path; do not substitute a manual `gh release crea
 
 Inspect the public repository visibility, tag, release notes and downloaded asset hashes. Then test the actual public `curl ... | sh` path on Termux with an isolated root. A successful local build does not prove the public asset names, redirects or install command are correct. Record that result in the release engineering evidence.
 
+## Daily release source check
+
+A published release pins two downloads in its `compatibility.json`: the Claude Code package from npm, with its SHA-512 integrity and the SHA-256 of the `claude` executable inside it, and the Alpine archive that musl comes from, with its SHA-256. A phone that has them cached never downloads them again. The repository's other checks run only when its code changes. So a source can vanish or change unseen: in October 2026 Alpine replaced the musl package an earlier release pinned, and about three weeks passed before anyone noticed.
+
+The `Release sources` workflow (`.github/workflows/release-sources.yml`) runs once a day. It reads the `compatibility.json` asset of the latest published release, downloads each pinned file and compares its digests (`scripts/check_release_sources.py`). It only reads: it changes no release, pin or installation, makes no model request, and uses no secret beyond the repository's own token.
+
+**When it fails**, the run fails, so GitHub emails the failure, and it opens one issue labelled `release-source-outage` that stays open, without duplicates, until a run passes and closes it. The issue says which download failed and how: an HTTP status such as 404 means the file is gone, and a digest mismatch means it changed. Devices that already installed the release keep working, but a fresh installation or a repair from an empty cache fails until the source is fixed. To respond:
+
+- Check by hand with `python3 -B scripts/check_release_sources.py compatibility.json`, in a checkout of the release's tag.
+- If the file is gone, or its digest changed, make a release that pins a source that is served. For musl, see the steps above for moving the musl pin to another Alpine release archive and recording its new digests. For Claude Code, `release_edits.py prepare` moves the pin to the current upstream release.
+- If the failure was transient (an npm or CDN outage), the next passing run closes the issue.
+
+**To test the alert**, start the workflow by hand with `musl_url` set to an address that no longer exists, such as `https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/musl-1.2.6-r2.apk`. The run fails and opens the issue; a normal run afterwards closes it.
+
+GitHub turns off scheduled workflows in a public repository after 60 days without activity; each release counts as activity. If it was turned off, re-enable it under Actions, `Release sources`, "Enable workflow".
+
 ## Maintenance policy
 
 Installations follow Anthropic's download channel (`https://downloads.claude.ai/claude-code-releases/latest`, the version `claude update` installs on supported platforms). The channel can lead npm's `latest` tag by hours; `update` then reports that the package is not yet available and the next attempt succeeds. The ARM64 musl package is still acquired from npm and verified against the registry's SHA-512 integrity, and its executable against the SHA-256 in Anthropic's signed manifest. A version Anthropic withdraws is replaced by the next release; `termux-muscle rollback` restores the previous runtime meanwhile.
 
-No job in this repository watches upstream. The scheduled tracker that opened a testing issue for every new Claude Code version was removed: nothing waits on such an issue any more. To keep a device current, run `termux-muscle update` on whatever schedule suits it; the command changes nothing when the active release is current.
+No job in this repository watches upstream for new versions. The scheduled tracker that opened a testing issue for every new Claude Code version was removed: nothing waits on such an issue any more. One daily job checks that the downloads the latest release already pins are still served; see the next section. To keep a device current, run `termux-muscle update` on whatever schedule suits it; the command changes nothing when the active release is current.
 
 Candidate checks run before activation, on every device, for every version. Preserve a rollback option and bound retained storage without deleting a leased release. A failed check is a reason to keep the working runtime, not to lower the gate.
 
