@@ -129,8 +129,8 @@ void tm_atomic_write(const char *path, const void *data, size_t size, mode_t mod
             tm_die("unsafe_path", "Managed metadata was replaced; run doctor.");
     } else if (errno != ENOENT)
         tm_die("unsafe_path", "Cannot inspect managed metadata.");
-    char rnd[25];
-    tm_random_hex(rnd, 12);
+    char rnd[TM_HEX_TEXT_BYTES(TM_NAME_RANDOM_BYTES)];
+    tm_random_hex(rnd, TM_NAME_RANDOM_BYTES);
     size_t len = strlen(name) + sizeof rnd + 8;
     char *tmp = tm_alloc(len);
     snprintf(tmp, len, ".%s-%s.tmp", name, rnd);
@@ -205,32 +205,33 @@ void tm_digest(const char *path, const char *algorithm, unsigned char *out, unsi
     EVP_MD_CTX_free(ctx);
     close(fd);
 }
-void tm_sha256(const char *path, char out[65]) {
+void tm_sha256(const char *path, char out[TM_SHA256_TEXT_BYTES]) {
     unsigned char bytes[EVP_MAX_MD_SIZE];
     unsigned int n;
     tm_digest(path, "sha256", bytes, &n);
-    if (n != 32)
+    if (n != SHA256_DIGEST_LENGTH)
         tm_die("integrity_failed", "Unexpected digest length.");
     for (unsigned int i = 0; i < n; i++)
         snprintf(out + i * 2, 3, "%02x", bytes[i]);
 }
-void tm_now(char out[32]) {
+void tm_now(char out[TM_UTC_TEXT_BYTES]) {
     time_t t = time(NULL);
     struct tm value;
-    if (!gmtime_r(&t, &value) || !strftime(out, 32, "%Y-%m-%dT%H:%M:%SZ", &value))
+    if (!gmtime_r(&t, &value) || !strftime(out, TM_UTC_TEXT_BYTES, "%Y-%m-%dT%H:%M:%SZ", &value))
         tm_die("clock_failed", "Cannot determine the current time.");
 }
 bool tm_version_valid(const char *s) {
-    if (!s || strlen(s) > 48)
+    if (!s || strlen(s) > TM_VERSION_MAX_CHARS)
         return false;
-    for (int group = 0; group < 3; group++) {
+    /* A dot follows every group but the last. */
+    for (int group = 0; group < TM_VERSION_GROUPS; group++) {
         if (!isdigit((unsigned char)*s))
             return false;
         if (*s == '0' && isdigit((unsigned char)s[1]))
             return false;
         while (isdigit((unsigned char)*s))
             s++;
-        if (group < 2 && *s++ != '.')
+        if (group < TM_VERSION_GROUPS - 1 && *s++ != '.')
             return false;
     }
     return !*s;
@@ -285,12 +286,12 @@ enum tm_musl_source tm_musl_source(const char *url, const char *version) {
     return TM_MUSL_SOURCE_RELEASE;
 }
 bool tm_release_valid(const char *s) {
-    if (!s || strlen(s) > 61)
+    if (!s || strlen(s) > TM_ID_MAX_CHARS)
         return false;
     const char *dash = strrchr(s, '-');
-    if (!dash || !tm_hex_valid(dash + 1, 12))
+    if (!dash || !tm_hex_valid(dash + 1, TM_ID_SUFFIX_CHARS))
         return false;
-    char version[49];
+    char version[TM_VERSION_TEXT_BYTES];
     size_t n = (size_t)(dash - s);
     if (n >= sizeof version)
         return false;

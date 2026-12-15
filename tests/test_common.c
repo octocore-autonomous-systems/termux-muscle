@@ -64,6 +64,31 @@ int main(void) {
     assert(!tm_release_valid("../../2.1.270-012345abcdef"));
     assert(!tm_release_valid("2.1.270-012345abcdeg"));
     puts("PASS C unit: versions and release identifiers cannot contain paths or shell syntax");
+    /* Boundaries written out independently of tm.h: a version has at most 48
+     * characters and a release ID at most 61 (version, hyphen, 12 hex). */
+    char version[64] = "1.2.";
+    memset(version + 4, '9', 44);
+    version[48] = 0;
+    assert(strlen(version) == 48 && tm_version_valid(version));
+    char release[80];
+    snprintf(release, sizeof release, "%s-0123456789ab", version);
+    assert(strlen(release) == 61 && tm_release_valid(release));
+    version[48] = '9';
+    version[49] = 0;
+    assert(!tm_version_valid(version));
+    snprintf(release, sizeof release, "%s-0123456789ab", version);
+    assert(!tm_release_valid(release));
+    const char *groups[] = {"1.2.3.4", "1..3", "1.2.", ".1.2", "1.02.3", "1.2.03", "1.2.3."};
+    for (size_t i = 0; i < sizeof groups / sizeof *groups; i++)
+        assert(!tm_version_valid(groups[i]));
+    assert(tm_version_valid("0.0.0") && tm_version_valid("10.20.30"));
+    assert(!tm_release_valid("2.1.270-0123456789a") && !tm_release_valid("2.1.270-0123456789abc"));
+    char now[40];
+    memset(now, 'x', sizeof now);
+    tm_now(now);
+    assert(strlen(now) == 20 && now[4] == '-' && now[7] == '-' && now[10] == 'T' &&
+           now[13] == ':' && now[16] == ':' && now[19] == 'Z');
+    puts("PASS C unit: version and release ID length boundaries, malformed groups and UTC text");
     /* A musl loader pin is one of Alpine's two exact addresses: the archive of
      * a numbered release, which Alpine keeps, or the package of one build,
      * which Alpine replaces. */
@@ -168,6 +193,23 @@ int main(void) {
     assert(!strcmp(digest, "f39592393ef0859cb196a52693d2cea00fb2df784b3c04ae54aa7cadb8e562f8"));
     puts(
         "PASS C unit: atomic replacement preserves complete bytes, private permissions and known digest");
+    /* SHA-256 text: 64 lowercase hex digits and a NUL in 65 bytes (FIPS 180-4
+     * test vector "abc"). */
+    char *abc = tm_path(root, "abc.txt");
+    tm_atomic_write(abc, "abc", 3, 0600);
+    char text[80];
+    memset(text, 'x', sizeof text);
+    tm_sha256(abc, text);
+    assert(!strcmp(text, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    assert(text[64] == 0 && text[65] == 'x');
+    assert(tm_hex_valid(text, 64));
+    text[63] = 0;
+    assert(!tm_hex_valid(text, 64));
+    assert(!tm_hex_valid("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD", 64));
+    assert(!tm_hex_valid("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad0", 64));
+    free(abc);
+    puts("PASS C unit: SHA-256 text is 64 lowercase digits and a NUL; short, long and upper case "
+         "digests are refused");
     char *link = tm_path(root, "foreign.json");
     assert(!symlink(p, link));
     fflush(NULL);

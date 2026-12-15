@@ -90,7 +90,7 @@ static void configure_loader(const char *path, const char *expected) {
     char *bytes = configured_loader(path, &size);
     tm_atomic_write(path, bytes, size, 0700);
     free(bytes);
-    char actual[65];
+    char actual[TM_SHA256_TEXT_BYTES];
     tm_sha256(path, actual);
     if (strcmp(actual, expected))
         tm_die("integrity_failed", "The configured musl loader differs from its recorded SHA-256.");
@@ -107,7 +107,8 @@ int tm_native_main(int argc, char **argv) {
     char *bytes = configured_loader(argv[1], &size);
     unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int length = 0;
-    if (EVP_Digest(bytes, size, digest, &length, EVP_sha256(), NULL) != 1 || length != 32)
+    if (EVP_Digest(bytes, size, digest, &length, EVP_sha256(), NULL) != 1 ||
+        length != SHA256_DIGEST_LENGTH)
         tm_die("integrity_failed", "Cannot hash the configured loader.");
     for (unsigned int i = 0; i < length; i++)
         printf("%02x", digest[i]);
@@ -218,7 +219,7 @@ json_object *tm_native_install(const char *release, const char *expected_loader)
     const char *keys[] = {"binary_sha256", "loader_sha256", "resolver_sha256"},
                *paths[] = {binary, loader, resolver};
     for (int i = 0; i < 3; i++) {
-        char digest[65];
+        char digest[TM_SHA256_TEXT_BYTES];
         tm_sha256(paths[i], digest);
         json_object_object_add(native, keys[i], json_object_new_string(digest));
     }

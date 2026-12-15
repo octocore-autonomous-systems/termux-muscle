@@ -76,7 +76,7 @@ static void context_create(const char *root, const char *prefix, const char *id)
     executable(binary);
     executable(loader);
     tm_store_verify(release);
-    char binary_hash[65], loader_hash[65];
+    char binary_hash[TM_SHA256_TEXT_BYTES], loader_hash[TM_SHA256_TEXT_BYTES];
     tm_sha256(binary, binary_hash);
     tm_sha256(loader, loader_hash);
     json_object *identity = tm_store_identity(root);
@@ -118,8 +118,8 @@ static char *context_validate(json_object *context, const char *root, const char
     const char *id = tm_json_string(context, "release_id");
     char *release = tm_store_release(root, id);
     if (strcmp(tm_json_string(context, "release"), release) != 0 ||
-        !tm_hex_valid(tm_json_string(context, "binary_sha256"), 64) ||
-        !tm_hex_valid(tm_json_string(context, "loader_sha256"), 64))
+        !tm_hex_valid(tm_json_string(context, "binary_sha256"), TM_SHA256_HEX_CHARS) ||
+        !tm_hex_valid(tm_json_string(context, "loader_sha256"), TM_SHA256_HEX_CHARS))
         tm_die("runtime_context_invalid", "Runtime namespace identity is invalid; run repair.");
     char *payload_path = tm_path(release, "payload.json");
     json_object *payload = tm_json_read(payload_path);
