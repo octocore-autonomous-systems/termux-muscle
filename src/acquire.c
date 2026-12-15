@@ -1219,7 +1219,7 @@ static void list_available(const char *manifest_path, const char *metadata_path,
         const char *parts[CHANNEL_NOTES + OTHER_NOTES];
         size_t n = 0;
         if (entry->pinned) /* U+00B7 MIDDLE DOT, in UTF-8. */
-            snprintf(tested, sizeof tested, "pinned \xc2\xb7 tested on this phone");
+            snprintf(tested, sizeof tested, "pinned \xc2\xb7 tested on the project's phone");
         else if (entry->formerly) {
             json_object *range = NULL;
             const char *first = NULL, *last = NULL;

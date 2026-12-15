@@ -172,10 +172,10 @@ termux-muscle update --claude-version X.Y.Z one exact release.
 
 ON THIS DEVICE marks the active release and those kept for rollback. Notes
 name Anthropic's latest and stable channels (--json also keeps other tags,
-such as next) and mark "pinned \u00b7 tested on this phone": the release this
-Termux Muscle version was device-tested with, which --claude-version pinned
-and --offline install. --all adds every release and marks those earlier
-Termux Muscle versions were device-tested with.""", raw=True)
+such as next) and mark "pinned \u00b7 tested on the project's phone": the release
+this Termux Muscle version was device-tested with, which --claude-version
+pinned and --offline install. --all adds every release and marks those
+earlier Termux Muscle versions were device-tested with.""", raw=True)
     p.add_argument("--available", action="store_true", help="list installable Claude Code releases")
     p.add_argument("--all", action="store_true", help="with --available, list every release")
     p.add_argument("--json", action="store_true", help="print machine readable output")

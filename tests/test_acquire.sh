@@ -844,7 +844,7 @@ fresh=$listing/fresh-root
 "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/registry.json" "$fresh" all text > "$listing/all.txt"
 [[ ! -e $fresh ]] || fail 'listing created an installation root'
 # The wording Eric chose on 2026-12-14: a health line first, "kept for
-# rollback", "pinned · tested on this phone", only the latest and stable
+# rollback", "pinned · tested on the project's phone" (Eric, 2026-12-15), only the latest and stable
 # channels, and a two-line footer.
 diff -u - "$listing/all.txt" <<'TEXT' || fail 'available listing text changed'
 No Claude Code release is active; run termux-muscle install.
@@ -853,7 +853,7 @@ Claude Code releases for Termux (linux-arm64-musl), newest first:
 
 VERSION    RELEASED    ON THIS DEVICE     NOTES
 2.1.11     -                              latest, deprecated by Anthropic
-2.1.10     2026-01-10                     pinned · tested on this phone
+2.1.10     2026-01-10                     pinned · tested on the project's phone
 2.1.9      2026-01-09                     stable, device-tested with Termux Muscle 0.1.0 to 0.2.0
 2.1.8      2026-01-08
 0.0.0      -
@@ -883,7 +883,7 @@ printf '%s\n' '{"schema":1,"claude":{"version":"2.1.10","package":"@anthropic-ai
 "$TM_CORE" acquire-available "$listing/legacy.json" "$listing/registry.json" "$fresh" all text | grep -Fxq '2.1.9      2026-01-09                     stable' || fail 'legacy manifest listing changed'
 # A history entry naming the current pin never demotes the pin label.
 printf '%s\n' '{"schema":1,"claude":{"version":"2.1.10","package":"@anthropic-ai/claude-code-linux-arm64-musl"},"pin_history":[{"version":"2.1.10","project_versions":{"first":"0.1.0","last":"0.2.0"}}]}' > "$listing/conflict.json"
-"$TM_CORE" acquire-available "$listing/conflict.json" "$listing/registry.json" "$fresh" all text | grep -Fxq '2.1.10     2026-01-10                     pinned · tested on this phone' || fail 'conflicting history demoted the pin'
+"$TM_CORE" acquire-available "$listing/conflict.json" "$listing/registry.json" "$fresh" all text | grep -Fxq '2.1.10     2026-01-10                     pinned · tested on the project'\''s phone' || fail 'conflicting history demoted the pin'
 
 # Installed releases: what the device runs, and the one real warning.
 "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/registry.json" "$root" all text > "$listing/local.txt"
@@ -930,7 +930,7 @@ printf '{"name":"@anthropic-ai/claude-code-linux-arm64-musl","dist-tags":{"t1":"
 printf '%s\n' '{"version":"2.1.8","compatibility_status":"unverified"}' > "$root/releases/$old/payload.json"
 "$TM_CORE" acquire-available "$listing/notes.json" "$listing/notes-registry.json" "$root" all text > "$listing/notes.txt"
 grep -Fxq '2.1.8      2026-01-08  kept for rollback  stable, device-tested with Termux Muscle 0.1.0, installed without the signature check, deprecated by Anthropic' "$listing/notes.txt" || fail 'combined notes'
-grep -Fxq '2.1.10     -                              latest, pinned · tested on this phone' "$listing/notes.txt" || fail 'channel and pin notes'
+grep -Fxq '2.1.10     -                              latest, pinned · tested on the project'\''s phone' "$listing/notes.txt" || fail 'channel and pin notes'
 for hidden in t1 t5 next "$tag32" "$tag33"; do ! grep -Fwq -- "$hidden" "$listing/notes.txt" || fail "tag $hidden shown in the text listing"; done
 grep -Fxq '2.1.7      -           active             no longer published' "$listing/notes.txt" || fail 'unpublished note'
 "$TM_CORE" acquire-available "$listing/notes.json" "$listing/notes-registry.json" "$root" all json > "$listing/notes.json.out"

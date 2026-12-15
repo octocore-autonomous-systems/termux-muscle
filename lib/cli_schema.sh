@@ -189,10 +189,10 @@ termux-muscle update --claude-version X.Y.Z one exact release.
 
 ON THIS DEVICE marks the active release and those kept for rollback. Notes
 name Anthropic's latest and stable channels (--json also keeps other tags,
-such as next) and mark "pinned · tested on this phone": the release this
-Termux Muscle version was device-tested with, which --claude-version pinned
-and --offline install. --all adds every release and marks those earlier
-Termux Muscle versions were device-tested with.
+such as next) and mark "pinned · tested on the project's phone": the release
+this Termux Muscle version was device-tested with, which --claude-version
+pinned and --offline install. --all adds every release and marks those
+earlier Termux Muscle versions were device-tested with.
 TM_SCHEMA_HELP_VERSIONS
             ;;
         doctor) cat <<'TM_SCHEMA_HELP_DOCTOR'
