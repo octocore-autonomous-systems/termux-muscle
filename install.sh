@@ -130,11 +130,34 @@ trap cleanup 0
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+# Transfer and build policy. This installer runs on its own, so it states its
+# limits itself. Each download may take 15 s to connect and 180 s per attempt;
+# curl retries a transient failure up to 2 times within 240 s. self-update
+# (lib/tooling.sh) downloads this installer and its checksum manifest with the
+# same policy.
+connect_timeout_seconds=15
+download_timeout_seconds=180
+download_retries=2
+retry_window_seconds=240
+# The checksum manifest holds one line per asset; lib/tooling.sh uses the same cap.
+checksum_manifest_max_bytes=65536 # 64 KiB
+# Source archive caps, compressed and as unpacked file bytes, with at most 4096
+# entries. scripts/build_release.sh reads both byte caps from this file and
+# refuses to publish an archive this installer would reject.
+source_archive_max_bytes=16777216 # 16 MiB
+source_unpacked_max_bytes=67108864 # 64 MiB
+source_max_entries=4096
+# timeout(1) limits in seconds. After a timeout, it waits the grace period and
+# then sends SIGKILL.
+kill_grace_seconds=5
+archive_timeout_seconds=60
+build_timeout_seconds=600
 asset="termux-muscle-$version.tar.gz"
 base="https://github.com/$REPOSITORY/releases/download/v$version"
 fetch() {
     curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-        --connect-timeout 15 --max-time 180 --retry 2 --retry-max-time 240 \
+        --connect-timeout "$connect_timeout_seconds" --max-time "$download_timeout_seconds" \
+        --retry "$download_retries" --retry-max-time "$retry_window_seconds" \
         --max-filesize "$3" --output "$2" "$1" || fail "download failed; the managed installation was not changed"
 }
 record_update_stage() {
@@ -153,8 +176,8 @@ record_update_stage() {
     fi
 }
 record_update_stage verification
-fetch "$base/SHA256SUMS" "$scratch/SHA256SUMS" 65536
-fetch "$base/$asset" "$scratch/$asset" 16777216
+fetch "$base/SHA256SUMS" "$scratch/SHA256SUMS" "$checksum_manifest_max_bytes"
+fetch "$base/$asset" "$scratch/$asset" "$source_archive_max_bytes"
 expected=$(awk -v name="$asset" '$2 == name {count++; value=$1} END {if(count != 1) exit 1; print value}' "$scratch/SHA256SUMS") || fail "checksum manifest has no unique source entry"
 [ "${#expected}" -eq 64 ] || fail "malformed SHA-256 digest"
 case "$expected" in *[!0-9a-fA-F]*) fail "malformed SHA-256 digest";; esac
@@ -164,9 +187,9 @@ printf '%s  %s\n' "$expected" "$asset" > "$scratch/source.sha256"
 # The project source and this installer share the same publisher trust boundary.
 # Accept only the predictable source archive produced by our release script.
 # Escape-style listings make newline/control names visibly rejectable.
-LC_ALL=C timeout --kill-after=5 60 tar --list --gzip --file "$scratch/$asset" --absolute-names --quoting-style=escape > "$scratch/names" || fail "cannot list source archive"
-LC_ALL=C timeout --kill-after=5 60 tar --list --verbose --gzip --file "$scratch/$asset" --absolute-names --quoting-style=escape > "$scratch/types" || fail "cannot inspect source archive"
-awk -v prefix="termux-muscle-$version/" '
+LC_ALL=C timeout --kill-after="$kill_grace_seconds" "$archive_timeout_seconds" tar --list --gzip --file "$scratch/$asset" --absolute-names --quoting-style=escape > "$scratch/names" || fail "cannot list source archive"
+LC_ALL=C timeout --kill-after="$kill_grace_seconds" "$archive_timeout_seconds" tar --list --verbose --gzip --file "$scratch/$asset" --absolute-names --quoting-style=escape > "$scratch/types" || fail "cannot inspect source archive"
+awk -v prefix="termux-muscle-$version/" -v max_entries="$source_max_entries" '
     BEGIN {count=0}
     {
         count++
@@ -175,15 +198,15 @@ awk -v prefix="termux-muscle-$version/" '
         if(relative!="" && relative!~/^(src|lib|bin|scripts|tests|docs|\.github|compatibility)\// && relative!~/^(Makefile|VERSION|LICENSE|CREDITS\.md|README\.md|CONTRIBUTING\.md|CHANGELOG\.md|compatibility\.json|install\.sh|\.gitignore|\.clang-format|\.githooks\/|\.githooks\/pre-commit)$/) exit 1
         if(seen[$0]++) exit 1
     }
-    END {if(count==0 || count>4096) exit 1}
+    END {if(count==0 || count>max_entries+0) exit 1}
 ' "$scratch/names" || fail "source archive contains unsafe or unexpected paths"
-awk '
+awk -v max_bytes="$source_unpacked_max_bytes" '
     substr($0,1,1)!="-" && substr($0,1,1)!="d" {exit 1}
     {if($3 !~ /^[0-9]+$/) exit 1; total+=$3}
-    END {if(total>67108864) exit 1}
+    END {if(total>max_bytes+0) exit 1}
 ' "$scratch/types" || fail "source archive contains links, special entries or excessive size"
 mkdir "$scratch/source"
-timeout --kill-after=5 60 tar --extract --gzip --file "$scratch/$asset" --directory "$scratch/source" \
+timeout --kill-after="$kill_grace_seconds" "$archive_timeout_seconds" tar --extract --gzip --file "$scratch/$asset" --directory "$scratch/source" \
     --no-same-owner --no-same-permissions --keep-old-files \
     || fail "source extraction failed"
 source_dir="$scratch/source/termux-muscle-$version"
@@ -191,9 +214,9 @@ source_dir="$scratch/source/termux-muscle-$version"
 [ -f "$source_dir/Makefile" ] && [ -f "$source_dir/bin/termux-muscle" ] || fail "source archive lacks its build or CLI entry"
 record_update_stage build
 printf '%s\n' "Building and testing Termux Muscle $version locally..." >&2
-timeout --kill-after=5 600 make -C "$source_dir" all || fail "local compilation failed; the managed installation was not changed"
+timeout --kill-after="$kill_grace_seconds" "$build_timeout_seconds" make -C "$source_dir" all || fail "local compilation failed; the managed installation was not changed"
 record_update_stage test
-timeout --kill-after=5 600 make -C "$source_dir" check || fail "local tests failed; the managed installation was not changed"
+timeout --kill-after="$kill_grace_seconds" "$build_timeout_seconds" make -C "$source_dir" check || fail "local tests failed; the managed installation was not changed"
 [ -x "$source_dir/build/tm-core" ] || fail "local build did not produce its C helper"
 set -- "$source_dir/bin/termux-muscle" bootstrap --source-dir "$source_dir" --build-dir "$source_dir/build"
 [ -z "$install_root" ] || set -- "$@" --root "$install_root"

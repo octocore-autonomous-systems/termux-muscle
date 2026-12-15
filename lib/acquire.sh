@@ -2,6 +2,29 @@
 # Source this file from Bash. TM_CORE is the absolute path to our built helper.
 # Each operation uses a subshell so its strict mode and cleanup trap are local.
 
+# Transfer policy for Anthropic and npm downloads, in seconds: 15 to connect
+# and 180 per download, 60 for the read-only registry listing. curl does not
+# retry here; a failed download leaves the active release unchanged, and the
+# next update tries again.
+tm_acquire_connect_timeout_seconds=15
+tm_acquire_download_timeout_seconds=180
+tm_acquire_listing_timeout_seconds=60
+# Byte caps on metadata; archive caps come from the plan (max_bytes, set in
+# src/acquire.c). Registry version metadata and the signed manifest match
+# TM_METADATA_MAX (src/tm.h) and the detached signature MAX_SIGNATURE_BYTES
+# (src/acquire.c), the limits tm-core reads them with, so curl does not accept
+# a document the helper must refuse for its size.
+tm_acquire_metadata_max_bytes=1048576 # 1 MiB
+tm_acquire_signature_max_bytes=65536 # 64 KiB
+# A channel pointer is a bare version, at most TM_VERSION_MAX_CHARS (src/tm.h,
+# 48) characters long; 64 bytes leave room for a line ending.
+tm_acquire_channel_max_bytes=64
+# The full npm package document for versions --available. tm-core reads up to
+# MAX_REGISTRY_DOCUMENT (src/acquire.c, also 16 MiB), but tm_json_parse
+# (src/common.c) parses at most TM_METADATA_MAX, so today a document over 1 MiB
+# is refused as invalid_json after the download.
+tm_acquire_registry_max_bytes=16777216 # 16 MiB
+
 tm_acquire_download() (
     set -euo pipefail
     [[ $# == 3 ]] || { printf '%s\n' 'termux-muscle: invalid_arguments: download needs URL, output and limit.' >&2; exit 1; }
@@ -9,7 +32,8 @@ tm_acquire_download() (
     # -q must be curl's first option: an unrelated .curlrc must not enable
     # redirects, disable verification, or select another output file.
     tm_http=$(curl -q --fail --silent --show-error --proto '=https' \
-        --connect-timeout 15 --max-time 180 --max-filesize "$tm_limit" \
+        --connect-timeout "$tm_acquire_connect_timeout_seconds" \
+        --max-time "$tm_acquire_download_timeout_seconds" --max-filesize "$tm_limit" \
         --output "$tm_output" --write-out '%{http_code}' -- "$tm_url") || {
         printf '%s\n' 'termux-muscle: download_failed: Official source download failed; existing runtime was preserved.' >&2
         exit 1
@@ -39,14 +63,14 @@ tm_acquire_plan() (
             exit 1
         fi
         tm_url=$("$TM_CORE" acquire-field "$tm_plan_work/plan.json" metadata-url) || exit 1
-        tm_acquire_download "$tm_url" "$tm_plan_work/metadata.json" 1048576 || exit 1
+        tm_acquire_download "$tm_url" "$tm_plan_work/metadata.json" "$tm_acquire_metadata_max_bytes" || exit 1
         if [[ $tm_policy == signed ]]; then
             # Anthropic's signed manifest names the executable's SHA-256. The
             # helper verifies the signature before it reads that digest.
             tm_url=$("$TM_CORE" acquire-field "$tm_plan_work/plan.json" manifest-url) || exit 1
-            tm_acquire_download "$tm_url" "$tm_plan_work/manifest.json" 1048576 || exit 1
+            tm_acquire_download "$tm_url" "$tm_plan_work/manifest.json" "$tm_acquire_metadata_max_bytes" || exit 1
             tm_url=$("$TM_CORE" acquire-field "$tm_plan_work/plan.json" signature-url) || exit 1
-            tm_acquire_download "$tm_url" "$tm_plan_work/manifest.json.sig" 65536 || exit 1
+            tm_acquire_download "$tm_url" "$tm_plan_work/manifest.json.sig" "$tm_acquire_signature_max_bytes" || exit 1
             "$TM_CORE" acquire-plan "$tm_manifest" "$tm_selector" "$tm_policy" "$tm_plan_work/metadata.json" \
                 "$tm_plan_work/manifest.json" "$tm_plan_work/manifest.json.sig" > "$tm_plan_work/resolved.json" || exit 1
         else
@@ -68,7 +92,7 @@ tm_channel_version() (
     tm_url=$("$TM_CORE" acquire-channel "$1") || exit 1
     tm_channel_work=$(mktemp -d "${TMPDIR:-/tmp}/termux-muscle-channel.XXXXXXXX") || exit 1
     trap 'rm -rf -- "$tm_channel_work"' EXIT
-    tm_acquire_download "$tm_url" "$tm_channel_work/version" 64 || exit 1
+    tm_acquire_download "$tm_url" "$tm_channel_work/version" "$tm_acquire_channel_max_bytes" || exit 1
     IFS= read -r tm_version < "$tm_channel_work/version" || [[ -n $tm_version ]] || :
     "$TM_CORE" version-check "$tm_version" 2>/dev/null || {
         printf '%s\n' 'termux-muscle: invalid_channel: The release channel did not name an exact X.Y.Z version.' >&2
@@ -125,7 +149,8 @@ tm_available_versions() (
     # -q must be curl's first option: an unrelated .curlrc must not enable
     # redirects, disable verification, or select another output file.
     tm_http=$(curl -q --fail --silent --show-error --proto '=https' \
-        --connect-timeout 15 --max-time 60 --max-filesize 16777216 \
+        --connect-timeout "$tm_acquire_connect_timeout_seconds" \
+        --max-time "$tm_acquire_listing_timeout_seconds" --max-filesize "$tm_acquire_registry_max_bytes" \
         --output "$tm_work/metadata.json" --write-out '%{http_code}' -- \
         'https://registry.npmjs.org/@anthropic-ai%2fclaude-code-linux-arm64-musl') || {
         printf '%s\n' 'termux-muscle: registry_unavailable: Cannot read the official npm registry; check the network and retry.' >&2

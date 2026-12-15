@@ -156,4 +156,63 @@ grep -Fq 'compiler: [gcc, clang]' "$repo/.github/workflows/ci.yml" || fail 'requ
 grep -Eq 'run: make -j2 CFLAGS=.*-Werror' "$repo/.github/workflows/ci.yml" || fail 'production compiler warnings are not enforced'
 if grep -Eq 'continue-on-error:[[:space:]]*true' "$repo/.github/workflows/ci.yml"; then fail 'CI is allowed to hide failures'; fi
 pass 'workflow waits for both compilers and confines write permission to guarded tag publication'
+# scripts/release_live_upgrade.sh against a stand-in manager. The first
+# self-update may install (0) or find the release current (2); the second must
+# report already_current with 2. target_older (3) and failures (1) stop it. The
+# statuses are written out so that a changed production value fails here.
+live=$scratch/live
+mkdir -p "$live/bin" "$live/data/termux-muscle/tools/current"
+printf '{"claude": {"backend": "musl-native"}}\n' > "$live/data/termux-muscle/tools/current/compatibility.json"
+printf '#!%s\n' "$(command -v bash)" > "$live/bin/termux-muscle"
+cat >> "$live/bin/termux-muscle" <<'SH'
+set -euo pipefail
+case $1 in
+    self-update)
+        calls=$(($(cat "$TM_LIVE/calls" 2>/dev/null || printf 0) + 1))
+        printf '%s\n' "$calls" > "$TM_LIVE/calls"
+        read -r -a statuses <<< "$TM_LIVE_STATUSES"
+        status=${statuses[calls - 1]}
+        case $status in
+            2) [[ ${TM_LIVE_QUIET:-} == "$calls" ]] ||
+                   printf 'termux-muscle: already_current: Termux Muscle 0.1.0 is already installed. No update performed.\n' >&2 ;;
+            3) printf 'termux-muscle: target_older: 0.2.0 is installed; 0.1.0 is older. No update performed.\n' >&2 ;;
+        esac
+        exit "$status" ;;
+    --version) printf 'Termux Muscle 0.1.0\nClaude Code 2.1.270 (active)\n' ;;
+    update) printf 'Claude Code 2.1.270 is current.\n' ;;
+    versions)
+        if [[ ${2:-} == --available ]]; then printf '{}\n'
+        else printf 'Role     Claude Code  Backend  Verified by\nCurrent  2.1.270      native   signature\n'; fi ;;
+    doctor) for check in 1 2 3 4 5 6 7; do printf '{"check":%s,"status":"PASS"}\n' "$check"; done ;;
+    *) exit 96 ;;
+esac
+SH
+printf '#!%s\nprintf "2.1.270 (Claude Code)\\n"\n' "$(command -v bash)" > "$live/bin/claude"
+chmod 700 "$live/bin/termux-muscle" "$live/bin/claude"
+live_upgrade() {
+    rm -rf -- "$live/out" "$live/calls"
+    env PATH="$live/bin:$PATH" XDG_DATA_HOME="$live/data" TM_LIVE="$live" TM_LIVE_STATUSES="$1" "${@:2}" \
+        bash "$repo/scripts/release_live_upgrade.sh" 0.1.0 "$live/out" > "$scratch/output" 2> "$scratch/error"
+}
+if grep -q '^TracerPid:[[:space:]]*0$' /proc/self/status; then
+    for statuses in '0 2' '2 2'; do
+        live_upgrade "$statuses" || fail "live upgrade refused self-update statuses $statuses"
+        grep -Fxq 'LIVE UPGRADE PASS: Termux Muscle 0.1.0, Claude Code 2.1.270 on the native backend, doctor 7 PASS' "$scratch/output" ||
+            fail "live upgrade with statuses $statuses did not pass"
+    done
+    for statuses in 3 1; do
+        if live_upgrade "$statuses"; then fail "live upgrade accepted a first self-update exit $statuses"; fi
+        grep -Fxq "self-update failed (exit $statuses)" "$scratch/error" || fail "first self-update exit $statuses message"
+    done
+    for statuses in '0 0' '0 3' '0 1'; do
+        if live_upgrade "$statuses"; then fail "live upgrade accepted a second self-update exit ${statuses#* }"; fi
+        grep -Fxq "second self-update did not report already_current (exit ${statuses#* })" "$scratch/error" ||
+            fail "second self-update exit ${statuses#* } message"
+    done
+    if live_upgrade '0 2' TM_LIVE_QUIET=2; then fail 'live upgrade accepted exit 2 without already_current'; fi
+    grep -Fxq 'second self-update did not report already_current (exit 2)' "$scratch/error" || fail 'unlabelled exit 2 message'
+    pass 'live upgrade accepts installed or already current, then requires already_current'
+else
+    printf 'SKIP publication gate: release_live_upgrade.sh refuses a traced shell\n'
+fi
 printf '%s publication gate regression groups passed (mocked GitHub; no git/gh dependency or publication)\n' "$count"

@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """scripts/release_edits.py on a copy of this repository, checked by the release gate."""
+import importlib.util
+import io
 import json
 import os
 import shutil
@@ -7,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -183,6 +186,26 @@ class ReleaseEditsTest(unittest.TestCase):
         run("prepare", NEXT, "--date", DAY, root=self.root)
         path, _ = self.fake_report(DAY)
         self.assertIn("does not match", run("register", str(path), root=self.root, check=False).stderr)
+
+
+class FetchTimeoutTest(unittest.TestCase):
+    def test_fetch_gives_up_after_sixty_seconds(self):
+        """The value is written out so that a changed FETCH_TIMEOUT_SECONDS fails here."""
+        sys.dont_write_bytecode = True  # a __pycache__ in scripts/ would break the release build
+        spec = importlib.util.spec_from_file_location("release_edits_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        calls = []
+
+        def urlopen(url, timeout):
+            calls.append((url, timeout))
+            response = unittest.mock.MagicMock()
+            response.__enter__.return_value = io.BytesIO(b'{"dist": {}}')
+            return response
+
+        with unittest.mock.patch.object(module.urllib.request, "urlopen", urlopen):
+            self.assertEqual(module.fetch_json("https://registry.invalid/x"), {"dist": {}})
+        self.assertEqual(calls, [("https://registry.invalid/x", 60)])
 
 
 if __name__ == "__main__":

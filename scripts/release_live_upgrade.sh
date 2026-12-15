@@ -17,16 +17,21 @@ set -euo pipefail
 P=$1; OUT=$2
 # self-update builds and tests the new manager, and those tests cannot run in a traced process.
 grep -q '^TracerPid:[[:space:]]*0$' /proc/self/status || { echo "run this in an untraced shell: native Termux, or a session on the native backend" >&2; exit 1; }
+# Public self-update exit statuses (lib/tooling.sh, README.md): the first
+# self-update may install P (0) or find it already installed (2). The second must
+# report already_current. target_older (3) or a failure (1) stops the upgrade.
+self_update_installed=0
+self_update_already_current=2
 mkdir -p "$OUT"
 TM=${XDG_DATA_HOME:-$HOME/.local/share}/termux-muscle
 
 rc=0; termux-muscle self-update > "$OUT/self-update.log" 2>&1 || rc=$?
-[ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "self-update failed (exit $rc)" >&2; exit 1; }
+[ "$rc" = "$self_update_installed" ] || [ "$rc" = "$self_update_already_current" ] || { echo "self-update failed (exit $rc)" >&2; exit 1; }
 # An upgrade can remove the command path this shell cached (0.22.0 removed
 # ~/.local/bin/termux-muscle); Bash would then fail every later call with 127.
 hash -r
 rc=0; termux-muscle self-update > "$OUT/self-update-after-publication.log" 2>&1 || rc=$?
-[ "$rc" = 2 ] && grep -q already_current "$OUT/self-update-after-publication.log" || { echo "second self-update did not report already_current (exit $rc)" >&2; exit 1; }
+[ "$rc" = "$self_update_already_current" ] && grep -q already_current "$OUT/self-update-after-publication.log" || { echo "second self-update did not report already_current (exit $rc)" >&2; exit 1; }
 [ "$(termux-muscle --version | head -n 1)" = "Termux Muscle $P" ] || { echo "the manager is not $P" >&2; exit 1; }
 
 termux-muscle update > "$OUT/live-update.log" 2>&1

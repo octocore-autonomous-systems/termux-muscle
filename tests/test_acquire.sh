@@ -187,6 +187,7 @@ printf '#!%s\n' "$(command -v bash)" > "$test_work/mock-bin/curl"
 cat >> "$test_work/mock-bin/curl" <<'MOCK'
 set -euo pipefail
 [[ $1 == -q ]] || exit 40
+printf '%s\n' "$*" >> "$TM_TEST_CURL_LOG.args"
 output='' url='' maximum='' protocol='' deadline=''
 while (( $# )); do
     case $1 in
@@ -194,13 +195,18 @@ while (( $# )); do
         --max-filesize) maximum=$2; shift 2 ;;
         --proto) protocol=$2; shift 2 ;;
         --max-time) deadline=$2; shift 2 ;;
-        --connect-timeout|--write-out) shift 2 ;;
+        --connect-timeout) [[ $2 == 15 ]] || exit 43; shift 2 ;;
+        --write-out) shift 2 ;;
+        --retry|--retry-max-time) exit 44 ;;
         --) url=$2; shift 2 ;;
         -L|--location|-k|--insecure) exit 41 ;;
         *) shift ;;
     esac
 done
-[[ $protocol == '=https' && $deadline == 180 && $maximum =~ ^[0-9]+$ ]]
+# Downloads may take 180 s; the read-only registry listing 60 s.
+listing_url=https://registry.npmjs.org/@anthropic-ai%2fclaude-code-linux-arm64-musl
+if [[ $url == "$listing_url" ]]; then expected_deadline=60; else expected_deadline=180; fi
+[[ $protocol == '=https' && $deadline == "$expected_deadline" && $maximum =~ ^[0-9]+$ ]]
 printf '%s\n' "$url" >> "$TM_TEST_CURL_LOG"
 # A file the server no longer has: curl --fail reports the 404 and exits 22.
 if [[ -n ${TM_TEST_GONE_URL:-} && $url == *"$TM_TEST_GONE_URL"* ]]; then
@@ -208,6 +214,7 @@ if [[ -n ${TM_TEST_GONE_URL:-} && $url == *"$TM_TEST_GONE_URL"* ]]; then
     exit 22
 fi
 case $url in
+    "$listing_url") input=$TM_TEST_SOURCE/registry.json ;;
     https://registry.npmjs.org/@anthropic-ai%2fclaude-code-linux-arm64-musl/latest) input=$TM_TEST_SOURCE/registry.json ;;
     https://registry.npmjs.org/@anthropic-ai%2fclaude-code-linux-arm64-musl/2.1.295) input=$TM_TEST_SOURCE/registry.json ;;
     https://downloads.claude.ai/claude-code-releases/latest|https://downloads.claude.ai/claude-code-releases/stable) input=$TM_TEST_SOURCE/channel ;;
@@ -218,6 +225,8 @@ case $url in
     https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz) input=$TM_TEST_SOURCE/alpine-minirootfs.tar.gz ;;
     *) exit 42 ;;
 esac
+# Like curl, refuse a body larger than --max-filesize (exit 63).
+(($(wc -c < "$input") <= maximum)) || exit 63
 cp -- "$input" "$output"
 [[ ${TM_TEST_CORRUPT:-false} != true ]] || printf corrupt >> "$output"
 [[ -z ${TM_TEST_CORRUPT_URL:-} || $url != *"$TM_TEST_CORRUPT_URL" ]] || printf corrupt >> "$output"
@@ -484,13 +493,43 @@ printf '2.1.295' > "$signed/channel"
 must_fail invalid_channel tm_channel_version nightly
 printf '%s\n' '<html>not a version</html>' > "$signed/channel"
 must_fail invalid_channel tm_channel_version latest
+# The channel cap is 64 bytes: an exact version, a newline and padding fit;
+# one byte more is refused before the version is read.
 : > "$signed/channel"
 must_fail invalid_channel tm_channel_version latest
-: > "$TM_TEST_CURL_LOG"
+printf '2.1.295\n%56s' '' > "$signed/channel"
+[[ $(wc -c < "$signed/channel") == 64 && $(tm_channel_version latest) == 2.1.295 ]] || fail '64-byte channel refused'
+printf ' ' >> "$signed/channel"
+must_fail download_failed tm_channel_version latest
+printf '2.1.295' > "$signed/channel"
+: > "$TM_TEST_CURL_LOG" && : > "$TM_TEST_CURL_LOG.args"
 tm_acquire_plan "$signed/compatibility.json" 2.1.295 signed false "$signed/shell-plan.json"
 cmp -- "$signed/plan.json" "$signed/shell-plan.json"
 mapfile -t requests < "$TM_TEST_CURL_LOG"
 [[ ${#requests[@]} == 3 && ${requests[1]} == */2.1.295/manifest.json && ${requests[2]} == */2.1.295/manifest.json.sig ]]
+# Metadata caps match the limits tm-core reads them with, written out so that a
+# changed production value fails: 1 MiB (TM_METADATA_MAX) for registry metadata
+# and the signed manifest, 64 KiB for the detached signature. No retry.
+mapfile -t arguments < "$TM_TEST_CURL_LOG.args"
+transfer='--connect-timeout 15 --max-time 180 --max-filesize'
+[[ ${#arguments[@]} == 3 && ${arguments[0]} == *" $transfer 1048576 --output "*/metadata.json" "* &&
+   ${arguments[1]} == *" $transfer 1048576 --output "*/manifest.json" "* &&
+   ${arguments[2]} == *" $transfer 65536 --output "*/manifest.json.sig" "* &&
+   ${arguments[*]} != *--retry* ]] || { printf '%s\n' "${arguments[@]}" >&2; fail 'signed metadata transfer arguments changed'; }
+for size in 65536 65537; do
+    cp -- "$signed/manifest.json.sig" "$signed/manifest.json.sig.saved"
+    missing=$((size - $(wc -c < "$signed/manifest.json.sig")))
+    head -c "$missing" /dev/zero >> "$signed/manifest.json.sig"
+    rm -f -- "$signed/sized-plan.json"
+    if ((size == 65536)); then
+        # Admitted by curl; whatever gpgv makes of the padding, it is no download failure.
+        tm_acquire_plan "$signed/compatibility.json" 2.1.295 signed false "$signed/sized-plan.json" 2> "$test_work/sized.err" || :
+        ! grep -q download_failed "$test_work/sized.err" || fail 'a 64 KiB signature was refused'
+    else
+        must_fail download_failed tm_acquire_plan "$signed/compatibility.json" 2.1.295 signed false "$signed/sized-plan.json"
+    fi
+    mv -f -- "$signed/manifest.json.sig.saved" "$signed/manifest.json.sig"
+done
 must_fail offline_unavailable tm_acquire_plan "$signed/compatibility.json" 2.1.295 signed true "$signed/offline-plan.json"
 # Bytes appended to the downloaded manifest are not the bytes Anthropic signed.
 export TM_TEST_CORRUPT_URL=/manifest.json
@@ -858,4 +897,32 @@ must_fail invalid_metadata "$TM_CORE" acquire-available "$listing/compatibility.
 must_fail invalid_arguments "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/registry.json" "$fresh" 0 text
 must_fail invalid_arguments "$TM_CORE" acquire-available "$listing/compatibility.json" "$listing/registry.json" "$fresh" all yaml
 pass 'available versions: numeric order, device and device-tested labels, signature-bypass warning, limits and safe tags'
+
+# The listing downloads one registry document within 60 s and 16 MiB, the size
+# MAX_REGISTRY_DOCUMENT lets tm-core read. The helper's JSON parser currently
+# stops at TM_METADATA_MAX (1 MiB), so a 1 MiB document lists, while a 16 MiB
+# one is downloaded and then refused as invalid JSON; one byte more than 16 MiB
+# is refused by the download itself.
+cp -- "$listing/registry.json" "$listing/registry.saved"
+listing_run() {
+    : > "$TM_TEST_CURL_LOG.args"
+    TM_SOURCE=$listing TM_ROOT=$fresh TM_TEST_SOURCE=$listing tm_available_versions false false
+}
+pad_registry() {
+    local missing=$(($1 - $(wc -c < "$listing/registry.json")))
+    head -c "$missing" /dev/zero | tr '\0' ' ' >> "$listing/registry.json"
+}
+listing_run > "$listing/shell.txt"
+cmp -- "$listing/all.txt" "$listing/shell.txt" || fail 'shell listing differs from the helper listing'
+[[ $(<"$TM_TEST_CURL_LOG.args") == "-q --fail --silent --show-error --proto =https --connect-timeout 15 --max-time 60 --max-filesize 16777216 --output "*"/metadata.json --write-out %{http_code} -- https://registry.npmjs.org/@anthropic-ai%2fclaude-code-linux-arm64-musl" ]] ||
+    { cat -- "$TM_TEST_CURL_LOG.args" >&2; fail 'registry listing transfer arguments changed'; }
+pad_registry 1048576
+listing_run > "$listing/padded.txt" || fail 'a 1 MiB registry document was refused'
+cmp -- "$listing/all.txt" "$listing/padded.txt" || fail 'padded registry listing changed'
+pad_registry 16777216
+must_fail invalid_json listing_run
+printf ' ' >> "$listing/registry.json"
+must_fail registry_unavailable listing_run
+mv -f -- "$listing/registry.saved" "$listing/registry.json"
+pass 'registry listing: 60 s and a 16 MiB download cap; the helper parses up to 1 MiB'
 printf 'Acquisition regression groups passed: %s\n' "$test_count"

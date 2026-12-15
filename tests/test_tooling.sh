@@ -277,16 +277,26 @@ cat >> "$scratch/mocks/curl" <<'SH'
 set -euo pipefail
 [[ $1 == -q ]] || exit 82
 printf 'called\n' >> "$TM_TEST_REMOTE/calls"
+printf '%s\n' "$*" >> "$TM_TEST_REMOTE/curl-args"
+maximum=''
 while (($#)); do
-    case $1 in --output) output=$2; shift 2 ;; *) url=$1; shift ;; esac
+    case $1 in --output) output=$2; shift 2 ;; --max-filesize) maximum=$2; shift 2 ;; *) url=$1; shift ;; esac
 done
 [[ ${TM_TEST_CURL_FAIL:-0} != 1 ]] || exit 22
 case $url in
-    */releases/latest) printf '{"tag_name":"v%s"}\n' "${TM_TEST_LATEST_VERSION:-0.2.0}" > "$output" ;;
+    */releases/latest)
+        printf '{"tag_name":"v%s"}\n' "${TM_TEST_LATEST_VERSION:-0.2.0}" > "$output"
+        # Pad the document with trailing whitespace to an exact size.
+        if [[ -n ${TM_TEST_LATEST_BYTES:-} ]]; then
+            missing=$((TM_TEST_LATEST_BYTES - $(wc -c < "$output")))
+            head -c "$missing" /dev/zero | tr '\0' ' ' >> "$output"
+        fi ;;
     */SHA256SUMS) cp "$TM_TEST_REMOTE/SHA256SUMS" "$output" ;;
     */install.sh) cp "$TM_TEST_REMOTE/install.sh" "$output" ;;
     *) exit 83 ;;
 esac
+# Like curl, refuse a body larger than --max-filesize (exit 63).
+if [[ -n $maximum ]] && (($(wc -c < "$output") > maximum)); then rm -f -- "$output"; exit 63; fi
 SH
 printf '#!%s\n' "$(command -v bash)" > "$scratch/mocks/makewhatis"
 cat >> "$scratch/mocks/makewhatis" <<'SH'
@@ -296,6 +306,13 @@ set -euo pipefail
 printf '%s\n' "$1" >> "$TM_TEST_REMOTE/index-calls"
 [[ ${TM_TEST_INDEX_FAIL:-0} != 1 ]]
 SH
+# timeout(1) records its arguments, then runs the real one.
+{
+    printf '#!%s\n' "$(command -v bash)"
+    # shellcheck disable=SC2016 # expanded by the wrapper, not here
+    printf '%s\n' 'printf "%s\n" "$*" >> "$TM_TEST_REMOTE/timeout-calls"'
+    printf 'exec %q "$@"\n' "$(command -v timeout)"
+} > "$scratch/mocks/timeout"
 chmod 700 "$scratch/mocks/"*
 cat > "$scratch/hook.sh" <<'SH'
 set -euo pipefail
@@ -335,6 +352,12 @@ manual=$prefix/share/man/man1/termux-muscle.1
 [[ -f $manual && ! -L $manual && $(stat -c %a "$manual") == 644 ]] || fail 'manual was not installed as a readable regular page'
 cmp "$manual" "$TM_TEST_STAGE/docs/man/termux-muscle.1" || fail 'manual content mismatch'
 [[ $(cat "$scratch/remote/index-calls") == -d && $(readlink "$prefix/bin/termux-muscle") == "$root/bin/termux-muscle" ]] || fail 'manual indexing or prefix manager command missing'
+# Written out so that a changed limit fails: 120 s to stage the build and 30 s
+# to index the manual, each followed by SIGKILL after 5 s.
+printf '%s\n' "--kill-after=5 120 make -C $TM_SOURCE stage DESTDIR=" \
+    "--kill-after=5 30 makewhatis -d $prefix/share/man man1/termux-muscle.1" > "$scratch/expected-timeouts"
+sed -E 's/^(.* DESTDIR=).*/\1/' "$scratch/remote/timeout-calls" | cmp -s - "$scratch/expected-timeouts" ||
+    { cat "$scratch/remote/timeout-calls" >&2; fail 'bootstrap time limits changed'; }
 completion=$(HOME=$hook_home bash "$scratch/hook.sh" completion_path)
 completion_target=$root/tools/current/docs/completions/termux-muscle.sh
 [[ -L $completion && $(readlink -- "$completion") == "$completion_target" ]] || fail 'Bash completion missing from the user completion directory'
@@ -592,7 +615,95 @@ printf '%s\0' "$@" > "$TM_TEST_REMOTE/executed"
 [[ -z ${TM_TEST_INSTALL_EXIT:-} ]] || exit "$TM_TEST_INSTALL_EXIT"
 SH
 (cd "$scratch/remote" && sha256sum install.sh > SHA256SUMS)
+# Only the version gate yields 2 or 3. An installer that itself exits 2 or 3,
+# like any other failure, is update_failed with status 1 in text and JSON.
+for installer_status in 2 3; do
+    expect_status 1 env TM_TEST_INSTALL_EXIT="$installer_status" PATH="$scratch/mocks:$PATH" \
+        bash "$scratch/hook.sh" self_update --json --version "$next_version"
+    assert_update_json failed 1
+    [[ $("$core" json-get "$scratch/hook-output" error_code) == update_failed ]] || fail "installer exit $installer_status JSON error code"
+    expect_status 1 env -u TMPDIR TM_TEST_INSTALL_EXIT="$installer_status" PATH="$scratch/mocks:$PATH" \
+        bash "$scratch/hook.sh" self_update --version "$next_version"
+    grep -q '^termux-muscle: update_failed: during installer:' "$scratch/hook-error" ||
+        fail "installer exit $installer_status was not reported as update_failed"
+    ! grep -Eq 'already_current|target_older' "$scratch/hook-error" || fail "installer exit $installer_status read as a no-update result"
+done
+# The latest-release lookup reaches the same results as an explicit version.
+expect_status 2 env PATH="$scratch/mocks:$PATH" TM_TEST_LATEST_VERSION="$bootstrap_version" \
+    bash "$scratch/hook.sh" self_update --json
+assert_update_json already_current 2
+[[ $("$core" json-get "$scratch/hook-output" error_code) == already_current ]] || fail 'latest equal JSON error code'
+expect_status 3 env PATH="$scratch/mocks:$PATH" TM_TEST_LATEST_VERSION=0.2.0 bash "$scratch/hook.sh" self_update --json
+assert_update_json target_older 3
+[[ $("$core" json-get "$scratch/hook-output" error_code) == target_older &&
+   $("$core" json-get "$scratch/hook-output" target_version) == 0.2.0 ]] || fail 'latest older JSON fields'
+expect_status 0 env PATH="$scratch/mocks:$PATH" TM_TEST_LATEST_VERSION="$next_version" bash "$scratch/hook.sh" self_update --json
+assert_update_json installed 0
+[[ $("$core" json-get "$scratch/hook-output" error_code) == null ]] || fail 'installed JSON carried an error code'
+expect_status 0 env PATH="$scratch/mocks:$PATH" TM_TEST_LATEST_VERSION="$next_version" bash "$scratch/hook.sh" self_update
+grep -Fxq "Installed Termux Muscle $next_version." "$scratch/hook-error" || fail 'latest newer text result'
 pass 'self-update JSON emits one versioned result across success and handled failures'
+
+# Transfer limits, written out so that a changed production value fails here:
+# 15 s to connect, 180 s per attempt, 2 retries within 240 s (the installer's
+# policy), and caps of 1 MiB for release metadata (TM_METADATA_MAX), 64 KiB for
+# the checksum manifest and 256 KiB for the installer.
+transfer=--connect-timeout' 15 --max-time 180 --retry 2 --retry-max-time 240 --max-filesize'
+: > "$scratch/remote/curl-args"
+expect_status 0 env PATH="$scratch/mocks:$PATH" TM_TEST_LATEST_VERSION="$next_version" bash "$scratch/hook.sh" self_update
+mapfile -t requests < "$scratch/remote/curl-args"
+[[ ${#requests[@]} == 3 &&
+   ${requests[0]} == *" $transfer 1048576 --output "*/latest.json" -- https://api.github.com/repos/octocore-autonomous-systems/termux-muscle/releases/latest" &&
+   ${requests[1]} == *" $transfer 65536 --output "*"/SHA256SUMS -- https://github.com/octocore-autonomous-systems/termux-muscle/releases/download/v$next_version/SHA256SUMS" &&
+   ${requests[2]} == *" $transfer 262144 --output "*"/install.sh -- https://github.com/octocore-autonomous-systems/termux-muscle/releases/download/v$next_version/install.sh" ]] ||
+    { printf '%s\n' "${requests[@]}" >&2; fail 'self-update transfer arguments changed'; }
+# curl retries by itself; a failed download is requested once, not repeated.
+: > "$scratch/remote/curl-args"
+expect_status 1 env -u TMPDIR TM_TEST_CURL_FAIL=1 PATH="$scratch/mocks:$PATH" bash "$scratch/hook.sh" self_update --version "$next_version"
+[[ $(wc -l < "$scratch/remote/curl-args") == 1 ]] || fail 'a failed download was repeated by the shell'
+grep -q ': download_failed:' "$scratch/hook-error" || fail 'failed checksum download category'
+# Each cap admits a body of exactly its size and refuses one byte more.
+pad_to() {
+    local missing=$(($2 - $(wc -c < "$1")))
+    head -c "$missing" /dev/zero | tr '\0' '#' >> "$1"
+}
+cp "$scratch/remote/install.sh" "$scratch/install.original"
+for size in 262144 262145; do
+    cp "$scratch/install.original" "$scratch/remote/install.sh"
+    printf '\n' >> "$scratch/remote/install.sh"
+    pad_to "$scratch/remote/install.sh" "$size"
+    (cd "$scratch/remote" && sha256sum install.sh > SHA256SUMS)
+    rm -f -- "$scratch/remote/executed"
+    if ((size == 262144)); then
+        expect_status 0 env PATH="$scratch/mocks:$PATH" bash "$scratch/hook.sh" self_update --version "$next_version"
+        [[ -e $scratch/remote/executed ]] || fail 'a 256 KiB installer was not run'
+    else
+        expect_status 1 env -u TMPDIR PATH="$scratch/mocks:$PATH" bash "$scratch/hook.sh" self_update --version "$next_version"
+        grep -q ': download_failed: .*Cannot download the versioned source installer' "$scratch/hook-error" ||
+            fail 'an installer over 256 KiB was not refused'
+        [[ ! -e $scratch/remote/executed ]] || fail 'an oversized installer ran'
+    fi
+done
+cp "$scratch/install.original" "$scratch/remote/install.sh"
+for size in 65536 65537; do
+    (cd "$scratch/remote" && sha256sum install.sh > SHA256SUMS)
+    pad_to "$scratch/remote/SHA256SUMS" "$size"
+    if ((size == 65536)); then
+        expect_status 0 env PATH="$scratch/mocks:$PATH" bash "$scratch/hook.sh" self_update --version "$next_version"
+    else
+        expect_status 1 env -u TMPDIR PATH="$scratch/mocks:$PATH" bash "$scratch/hook.sh" self_update --version "$next_version"
+        grep -q ': download_failed: .*Cannot download project checksums' "$scratch/hook-error" ||
+            fail 'a checksum manifest over 64 KiB was not refused'
+    fi
+done
+(cd "$scratch/remote" && sha256sum install.sh > SHA256SUMS)
+expect_status 0 env PATH="$scratch/mocks:$PATH" TM_TEST_LATEST_VERSION="$next_version" TM_TEST_LATEST_BYTES=1048576 \
+    bash "$scratch/hook.sh" self_update
+expect_status 1 env -u TMPDIR PATH="$scratch/mocks:$PATH" TM_TEST_LATEST_VERSION="$next_version" TM_TEST_LATEST_BYTES=1048577 \
+    bash "$scratch/hook.sh" self_update
+grep -q ': download_failed: .*Cannot resolve the latest project release' "$scratch/hook-error" ||
+    fail 'release metadata over 1 MiB was not refused'
+pass 'self-update downloads use the installer transfer policy and its byte caps admit exactly their size'
 
 cat > "$scratch/remote/install.sh" <<'SH'
 set -euo pipefail

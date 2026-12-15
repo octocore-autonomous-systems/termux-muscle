@@ -48,8 +48,12 @@ jobs:
           llvm_key="$RUNNER_TEMP/termux-muscle-llvm.asc"
           llvm_gnupg="$RUNNER_TEMP/termux-muscle-llvm-gnupg"
           mkdir -m 700 -- "$llvm_gnupg"
+          # A key of a few KiB: 15 s to connect, 120 s in all, no retry. This
+          # is CI policy, separate from the installer's download limits.
+          key_connect_timeout_seconds=15
+          key_download_timeout_seconds=120
           curl -q --fail --silent --show-error --proto '=https' --tlsv1.2 \
-            --connect-timeout 15 --max-time 120 \
+            --connect-timeout "$key_connect_timeout_seconds" --max-time "$key_download_timeout_seconds" \
             https://apt.llvm.org/llvm-snapshot.gpg.key --output "$llvm_key"
           fingerprint=$(gpg --batch --homedir "$llvm_gnupg" --show-keys --with-colons "$llvm_key" | awk -F: '$1 == "fpr" { print $10; exit }')
           test "$fingerprint" = 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421

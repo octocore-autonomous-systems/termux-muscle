@@ -56,6 +56,13 @@ LIVE_DATA=${XDG_DATA_HOME:-$HOME/.local/share}
 LIVE_ROOT=$LIVE_DATA/termux-muscle
 REQUIRED=(install startup_version startup_help shell_tools update rollback uninstall)
 BUDGET_USD=0.50
+# The one real model run may take 300 s; timeout(1) then sends SIGKILL after
+# another 10 s. It exits 124 when the limit expires, and the run exits 137
+# (128 + SIGKILL) when it had to be killed. Both are recorded as a timeout.
+MODEL_RUN_TIMEOUT_SECONDS=300
+MODEL_RUN_KILL_GRACE_SECONDS=10
+TIMEOUT_EXPIRED_STATUS=124
+TIMEOUT_KILLED_STATUS=137
 
 die() { printf 'acceptance: %s\n' "$*" >&2; exit 2; }
 say() { printf '\n== %s\n' "$*" >&2; }
@@ -260,7 +267,7 @@ FIXTURE
     tool_exit=0
     # Real HOME supplies the user's normal credentials; the flags keep user
     # settings, hooks, MCP servers, skills and session files out of the run.
-    (cd "$work/fixture" && timeout --kill-after=10 300 \
+    (cd "$work/fixture" && timeout --kill-after="$MODEL_RUN_KILL_GRACE_SECONDS" "$MODEL_RUN_TIMEOUT_SECONDS" \
         "$TM" --root "$root" --prefix "$PREFIX" run \
         -p "Use the Bash tool exactly once to run this command unchanged: $fixture
 Then reply with only the line it printed." \
@@ -300,7 +307,7 @@ Then reply with only the line it printed." \
         if [[ $backend != native ]]; then record untraced_tools SKIP proot_backend_traces_by_design
         elif [[ $tracer == 0 ]]; then record untraced_tools PASS tool_process_not_traced
         else record untraced_tools FAIL "tool_process_traced"; fi
-    elif [[ $tool_exit == 124 || $tool_exit == 137 ]]; then
+    elif [[ $tool_exit == "$TIMEOUT_EXPIRED_STATUS" || $tool_exit == "$TIMEOUT_KILLED_STATUS" ]]; then
         record shell_tools FAIL timeout
     elif [[ $(jq length <<< "$uses") == 0 ]]; then
         record shell_tools FAIL no_fixture_tool_use
@@ -318,12 +325,13 @@ Then reply with only the line it printed." \
     workflow=$(jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson uses "$uses" \
         --argjson matched "$matched" --argjson final "$final" --argjson attested "$attested" \
         --argjson exit "$tool_exit" --argjson ms "$elapsed" --argjson bytes "$(wc -c < "$stream")" \
-        --argjson budget "$BUDGET_USD" '{
+        --argjson budget "$BUDGET_USD" --argjson expired "$TIMEOUT_EXPIRED_STATUS" \
+        --argjson killed "$TIMEOUT_KILLED_STATUS" '{
             generated_at: $at, model_requests: true, live_host_links_changed: false,
             exact_fixture_tool_uses: ($uses | length), matching_successful_tool_results: $matched,
             final_success: (($final.subtype == "success") and (($final.is_error // false) | not)),
             fixture_attestation_matches: $attested, total_cost_usd: ($final.total_cost_usd // null),
-            capture: {exit_code: $exit, timeout: ($exit == 124 or $exit == 137), elapsed_ms: $ms, bytes: $bytes},
+            capture: {exit_code: $exit, timeout: ($exit == $expired or $exit == $killed), elapsed_ms: $ms, bytes: $bytes},
             maximum_budget_usd: $budget}')
 fi
 

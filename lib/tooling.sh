@@ -2,10 +2,28 @@
 # shellcheck shell=bash
 # Bash lifecycle hooks; C owns identities, publication journals and leases.
 
+# Public self-update exit statuses. README.md, docs/architecture.md,
+# docs/troubleshooting.md, the manual and the self-update help (generated from
+# scripts/cli_schema.py) document them, the JSON result repeats them in
+# exit_code beside its result name, and scripts/release_live_upgrade.sh
+# expects them. 0 means installed or reinstalled. The version gate alone
+# returns already_current or target_older; every other failure, including an
+# installer that itself exits 2 or 3, reports update_failed. File descriptor 3
+# below is the progress stream and has nothing to do with status 3.
+tm_exit_update_failed=1
+tm_exit_already_current=2
+tm_exit_target_older=3
+
+# Timeouts in seconds. After a timeout, timeout(1) waits the grace period and
+# then sends SIGKILL.
+tm_kill_grace_seconds=5
+tm_manual_index_timeout_seconds=30
+tm_stage_build_timeout_seconds=120
+
 tm_manual_index() {
     local operation=$1 manual=$TM_PREFIX/share/man/man1/termux-muscle.1
     command -v makewhatis >/dev/null || return 0
-    if ! timeout --kill-after=5 30 makewhatis "$operation" "$TM_PREFIX/share/man" man1/termux-muscle.1; then
+    if ! timeout --kill-after="$tm_kill_grace_seconds" "$tm_manual_index_timeout_seconds" makewhatis "$operation" "$TM_PREFIX/share/man" man1/termux-muscle.1; then
         printf 'Manual index update failed for %s. Rerun setup to refresh it; the page can be read directly with man %s.\n' "$manual" "$manual" >&2
         return 1
     fi
@@ -70,7 +88,7 @@ tm_bootstrap() (
     # may remove the old root cache before this stage is published.
     work=$(mktemp -d "${TMPDIR:-$TM_PREFIX/tmp}/termux-muscle-stage.XXXXXXXX")
     trap 'rm -rf -- "$work"' EXIT
-    timeout --kill-after=5 120 make -C "$source_dir" stage "DESTDIR=$work/stage" >&2
+    timeout --kill-after="$tm_kill_grace_seconds" "$tm_stage_build_timeout_seconds" make -C "$source_dir" stage "DESTDIR=$work/stage" >&2
     id=$("$TM_CORE" tooling "$TM_ROOT" publish "$work/stage" "$TM_PROJECT_VERSION" "$TM_PREFIX")
     mkdir -p -- "$HOME/.local/bin"
     # The manager gets one PATH entry, so PATH lookups and `compgen -c` list it
@@ -158,10 +176,10 @@ tm_self_update_version_gate() {
     if tm_project_version_newer "$candidate" "$installed"; then return 0; fi
     if tm_project_version_newer "$installed" "$candidate"; then
         printf 'termux-muscle: target_older: %s is installed; %s is older. No update performed. Use --force for a compatible downgrade.\n' "$installed" "$candidate" >&2
-        return 3
+        return "$tm_exit_target_older"
     fi
     printf 'termux-muscle: already_current: Termux Muscle %s is already installed. No update performed. Use --force to reinstall.\n' "$installed" >&2
-    return 2
+    return "$tm_exit_already_current"
 }
 
 tm_self_update_impl() (
@@ -193,13 +211,25 @@ tm_self_update_impl() (
     work=$(mktemp -d "${TMPDIR:-$TM_PREFIX/tmp}/termux-muscle-self-update.XXXXXXXX") ||
         tm_error temporary_failed 'Cannot create a private self-update download directory.'
     trap 'rm -rf -- "$work"' EXIT
+    # The same transfer policy as the installer's downloads (install.sh): 15 s
+    # to connect, 180 s per attempt, and up to 2 retries of a transient
+    # failure within 240 s. A cap applies to each response body.
+    local connect_timeout_seconds=15 download_timeout_seconds=180
+    local download_retries=2 retry_window_seconds=240
+    # tm-core json-get reads latest.json with TM_METADATA_MAX (src/tm.h, 1 MiB).
+    local release_metadata_max_bytes=1048576
+    # The release's checksum manifest; install.sh downloads it with the same cap.
+    local checksum_manifest_max_bytes=65536
+    # The versioned installer, a single shell script of a few KiB.
+    local installer_max_bytes=262144
     tm_fetch_project() {
         curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-            --connect-timeout 15 --max-time 180 --retry 2 --retry-max-time 240 \
+            --connect-timeout "$connect_timeout_seconds" --max-time "$download_timeout_seconds" \
+            --retry "$download_retries" --retry-max-time "$retry_window_seconds" \
             --max-filesize "$3" --output "$2" -- "$1"
     }
     if [[ -z $version ]]; then
-        tm_fetch_project "https://api.github.com/repos/$repository/releases/latest" "$work/latest.json" 1048576 ||
+        tm_fetch_project "https://api.github.com/repos/$repository/releases/latest" "$work/latest.json" "$release_metadata_max_bytes" ||
             tm_error download_failed 'Cannot resolve the latest project release; current tooling was preserved.'
         version=$("$TM_CORE" json-get "$work/latest.json" tag_name) ||
             tm_error invalid_version 'Latest release metadata has no valid version tag.'
@@ -213,8 +243,8 @@ tm_self_update_impl() (
     fi
     tm_check_tooling_compatibility "$version"
     base=https://github.com/$repository/releases/download/v$version
-    tm_fetch_project "$base/SHA256SUMS" "$work/SHA256SUMS" 65536 || tm_error download_failed 'Cannot download project checksums.'
-    tm_fetch_project "$base/install.sh" "$work/install.sh" 262144 || tm_error download_failed 'Cannot download the versioned source installer.'
+    tm_fetch_project "$base/SHA256SUMS" "$work/SHA256SUMS" "$checksum_manifest_max_bytes" || tm_error download_failed 'Cannot download project checksums.'
+    tm_fetch_project "$base/install.sh" "$work/install.sh" "$installer_max_bytes" || tm_error download_failed 'Cannot download the versioned source installer.'
     expected=$(awk '$2 == "install.sh" {count++; value=$1} END {if(count != 1) exit 1; print value}' "$work/SHA256SUMS") ||
         tm_error checksum_failed 'The manifest has no unique installer checksum.'
     [[ $expected =~ ^[[:xdigit:]]{64}$ ]] || tm_error checksum_failed 'The manifest installer checksum is malformed.'
@@ -233,6 +263,11 @@ tm_self_update_impl() (
 tm_self_update() (
     set -euo pipefail
     local json=false verbose=false force=false arg work status=0 target=- result=failed error_code=- message=- line complete=true
+    # Raw build and test output is bounded twice. Bash counts ulimit -f in
+    # 1024-byte blocks, so 65536 blocks stop a runaway writer at 64 MiB. A
+    # transcript must then stay below 32 MiB: tm-core self-update-json
+    # (src/main.c) refuses to encode one larger than 32 MiB.
+    local capture_file_blocks=65536 transcript_max_bytes=33554432
     local -a args=()
     for arg in "$@"; do
         case $arg in
@@ -263,7 +298,7 @@ tm_self_update() (
     TM_SELF_UPDATE_TARGET_FILE=$work/target
     tm_self_update_capture() (
         # Bound raw compiler/test output before management publication.
-        ulimit -f 65536
+        ulimit -f "$capture_file_blocks"
         export TM_SELF_UPDATE_EVENTS="$work/events" TM_SELF_UPDATE_TRANSCRIPT_FILE="$work/transcript"
         if [[ $json == false ]]; then
             export TM_SELF_UPDATE_PROGRESS_MODE=concise
@@ -282,9 +317,9 @@ tm_self_update() (
     [[ ! -f $work/target ]] || target=$(< "$work/target")
     case $status in
         0) result=installed ;;
-        2) result=already_current; error_code=already_current ;;
-        3) result=target_older; error_code=target_older ;;
-        *) status=1; result=failed ;;
+        "$tm_exit_already_current") result=already_current; error_code=already_current ;;
+        "$tm_exit_target_older") result=target_older; error_code=target_older ;;
+        *) status=$tm_exit_update_failed; result=failed ;;
     esac
     while IFS= read -r line; do
         if [[ $line =~ ^termux-muscle:\ ([a-z_]+):\ (.*)$ ]]; then
@@ -293,12 +328,12 @@ tm_self_update() (
             break
         fi
     done < "$work/transcript"
-    if [[ $status == 1 && $error_code == - ]]; then
+    if [[ $status == "$tm_exit_update_failed" && $error_code == - ]]; then
         error_code=update_failed
         message='The verified installer did not complete; inspect the transcript.'
     fi
-    if (( $(stat -c %s -- "$work/transcript") >= 33554432 )); then
-        status=1 result=failed error_code=capture_failed complete=false
+    if (( $(stat -c %s -- "$work/transcript") >= transcript_max_bytes )); then
+        status=$tm_exit_update_failed result=failed error_code=capture_failed complete=false
         message='The 32 MiB transcript limit was reached; update completion is unconfirmed.'
     fi
     if [[ $status == 0 ]]; then message=-; fi
@@ -321,7 +356,7 @@ tm_self_update() (
     if [[ $status == 0 ]]; then
         printf 'Installed Termux Muscle %s.\n' "$target" >&2
         rm -rf -- "$work"
-    elif [[ $status == 2 || $status == 3 ]]; then
+    elif [[ $status == "$tm_exit_already_current" || $status == "$tm_exit_target_older" ]]; then
         printf 'termux-muscle: %s: %s\n' "$error_code" "$message" >&2
         rm -rf -- "$work"
     else
