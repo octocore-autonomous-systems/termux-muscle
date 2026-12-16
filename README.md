@@ -12,7 +12,7 @@ An independent community project from [Octocore Autonomous Systems](https://gith
 
 [Install](#install) · [Commands](#everyday-use) · [Device matrix](docs/device-compatibility.md) · [Troubleshooting](docs/troubleshooting.md) · [Contribute](CONTRIBUTING.md)
 
-New here? [How Termux Muscle works, in plain words](docs/how-it-works.md): what it installs, how each piece is checked, and what updates do.
+New here? [How Termux Muscle works, and why](docs/how-it-works.md): its principles, how each download is checked, how the project is built and tested, and what updates do.
 
 ## Why this exists
 
