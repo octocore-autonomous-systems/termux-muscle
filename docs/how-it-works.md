@@ -20,7 +20,7 @@ Updating Claude Code on a phone should be a non-event: a new version arrives wit
 
 ## How it is built
 
-Termux Muscle is Bash scripts plus a C helper program. Its maintainer writes it together with AI coding agents: OpenAI's Codex wrote the first versions, and Claude Code joined later. The maintainer sets the design; every change, whoever wrote it, passes the same gates:
+Termux Muscle is Bash scripts plus a C helper program. Its maintainer sets the requirements and the design, and uses AI coding tools to help write the code. Every change passes the same gates:
 
 - 15 test programs, run by GitHub on every change, with both the gcc and clang compilers, and run again on the phone before every installation;
 - each release archive is built twice and must come out identical, byte for byte;
